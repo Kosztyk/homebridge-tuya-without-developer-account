@@ -1,7 +1,7 @@
 {
   "name": "homebridge-tuya-without-developer-account",
   "displayName": "Tuya without developer account for Homebridge",
-  "version": "1.1.6",
+  "version": "1.1.7",
   "description": "Homebridge plugin for Tuya and Smart Life devices using QR cloud authentication without a Tuya IoT developer account.",
   "license": "MIT",
   "author": "Kosztyk",
@@ -15,7 +15,7 @@
   },
   "engines": {
     "homebridge": "^1.8.0 || ^2.0.0-beta.0",
-    "node": "^20 || ^22 || ^24 || ^25"
+    "node": "^20 || ^22 || ^24 || ^25 || ^26"
   },
   "main": "dist/index.js",
   "scripts": {
@@ -36,11 +36,12 @@
     "home-assistant-style-auth"
   ],
   "dependencies": {
-    "@homebridge/camera-utils": "^3.0.0",
     "@homebridge/plugin-ui-utils": "^2.2.3",
+    "acorn": "^8.19.2",
     "color-convert": "^3.1.3",
     "kelvin-to-rgb": "^1.0.2",
     "mqtt": "^5.15.1",
+    "pick-port": "^2.3.0",
     "qrcode": "^1.5.4"
   },
   "files": [

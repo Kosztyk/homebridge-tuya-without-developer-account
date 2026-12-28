@@ -1,80 +1,26 @@
-# Publishing guide
+# Publishing homebridge-tuya-without-developer-account
 
-This package is intended to be published to npm so it can be installed from the Homebridge UI.
+Keep the package name and Homebridge platform alias `TuyaNoDeveloperAccount` unchanged. Update the version in the manifest and lockfile, put the new version at the top of CHANGELOG.md and check README.md and VERIFICATION.md.
 
-## Package identity
+## Validate the release
 
-```text
-npm package: homebridge-tuya-without-developer-account
-Homebridge platform alias: TuyaNoDeveloperAccount
-Display name: Tuya without developer account for Homebridge
-```
+Run the following on Node.js 22, 24 and 26.
 
-## Before publishing
-
-1. Create a GitHub repository:
-
-```text
-https://github.com/kosztyk/homebridge-tuya-without-developer-account
-```
-
-2. Push this source tree to GitHub.
-3. Confirm the package name is available on npm:
-
-```bash
-npm view homebridge-tuya-without-developer-account name
-```
-
-If npm returns `404 Not Found`, the package name is available.
-
-4. Run a package dry run:
-
-```bash
+```sh
+npm ci
+npm test
+npm audit --omit=dev --audit-level=high
 npm pack --dry-run
 ```
 
-5. Create the package locally:
+Inspect the packed files for the entry point, runtime helpers, settings UI, schema and icon. A separate clean install of the tarball checks the dependencies resolved for consumers.
 
-```bash
-npm pack
-```
+## Publish from GitHub
 
-6. Test install the generated `.tgz` in a clean Homebridge instance:
+Run **Prepare Homebridge verification release** on the tested main commit. A push to main that edits its workflow file also starts it. The workflow tests the revision, creates the matching GitHub release from the changelog and calls **Publish to npm**. The publish job uses npm trusted publishing when configured or the repository's `NPM_TOKEN` secret. It skips versions already on the registry.
 
-```bash
-npm install --prefix /var/lib/homebridge ./homebridge-tuya-without-developer-account-1.1.6.tgz
-hb-service restart
-```
+If npm authentication fails, fix the publishing authorization and rerun the publish job for the same commit. For manual publication, check out the matching release tag, repeat validation and sign in to npm locally before running `npm publish --access public`. Never commit credentials.
 
-## Publish manually
+## Check the result
 
-```bash
-npm login
-npm publish --access public
-```
-
-For an unscoped public package, `--access public` is harmless. For scoped packages it is required.
-
-## Publish through GitHub Actions
-
-This repository includes `.github/workflows/npm-publish.yml`.
-
-Add this GitHub repository secret:
-
-```text
-NPM_TOKEN
-```
-
-Then create a release or run the workflow manually.
-
-## Homebridge UI installation
-
-After npm publication and indexing, users can install from the Homebridge UI:
-
-```text
-Plugins → Search → homebridge-tuya-without-developer-account → Install
-```
-
-## Verification note
-
-Publishing to npm makes the plugin installable from the Homebridge UI. Homebridge verification is a separate review process and is not automatic.
+Compare the npm version, GitHub release and package contents. After the stable version is available, post `/check` on its own line in [request #1290](https://github.com/homebridge/plugins/issues/1290) if a new check is needed.

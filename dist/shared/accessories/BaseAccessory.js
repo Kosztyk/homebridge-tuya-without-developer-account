@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const util_1 = require("../util/util");
 const Logger_1 = require("../util/Logger");
 const util_2 = require("../util/util");
+const { applyOverrideExpression } = require("../util/OverrideExpression");
 const MANUFACTURER = 'Tuya Inc.';
 const SCHEMA_CODE = {
     BATTERY_STATE: ['battery_state'],
@@ -348,17 +349,15 @@ class OverridedBaseAccessory extends BaseAccessory {
         return !!options && Object.hasOwn(options, 'allowUnsafeJavaScriptOverrides')
             && options.allowUnsafeJavaScriptOverrides === true;
     }
-    // Direct eval is retained only for explicitly trusted legacy overrides.
-    // Keep device, value and this available to existing expressions.
-    eval(script, device, value) {
-        if (!this.canRunJavaScriptOverrides() || typeof script !== 'string') {
+    applyOverride(source, device, value) {
+        if (!this.canRunJavaScriptOverrides()) {
             throw new this.platform.api.hap.HapStatusError(-70402);
         }
         try {
-            return eval(script);
+            return applyOverrideExpression(source, device, value);
         } catch (_error) {
-            // Never print user-supplied JavaScript or its exception text.
-            this.log.warn('JavaScript device override failed. Review the trusted override configuration.');
+            // Parser errors may contain private configuration or device data.
+            this.log.warn('Device override expression failed. Check the supported expression syntax and input values.');
             throw new this.platform.api.hap.HapStatusError(-70402);
         }
     }
@@ -416,7 +415,7 @@ class OverridedBaseAccessory extends BaseAccessory {
         }
         const status = { code: schemaConfig.newCode || schemaConfig.code, value: oldStatus.value };
         if (schemaConfig.onGet && this.canRunJavaScriptOverrides()) {
-            status.value = this.eval(schemaConfig.onGet, this.device, oldStatus.value);
+            status.value = this.applyOverride(schemaConfig.onGet, this.device, oldStatus.value);
         }
         if (!(0, util_2.deepEqual)(oldStatus, status)) {
             this.log.debug('Override status %o => %o', oldStatus, status);
@@ -431,29 +430,23 @@ class OverridedBaseAccessory extends BaseAccessory {
             await super.sendCommands(commands, debounce);
             return;
         }
-        // Reject the entire write before mutating any command or cached state.
-        // Sending an unconverted onSet value may operate a device incorrectly.
-        if (!this.canRunJavaScriptOverrides() && commands.some(command =>
-            this.platform.getDeviceSchemaConfig(this.device, command.code, this.deviceSource)?.onSet)) {
-            throw new this.platform.api.hap.HapStatusError(-70402);
-        }
-        // convert to original commands
-        for (const command of commands) {
+        // Prepare the whole batch before touching caller data, the cache or the send queue.
+        // Never send an unconverted value when an onSet expression is disabled or invalid.
+        const converted = commands.map(command => {
             const schemaConfig = this.platform.getDeviceSchemaConfig(this.device, command.code, this.deviceSource);
             if (!schemaConfig) {
-                continue;
+                return command;
             }
-            const oldCommand = { code: schemaConfig.code, value: command.value };
-            if (schemaConfig.onSet) {
-                oldCommand.value = this.eval(schemaConfig.onSet, this.device, command.value);
+            const value = schemaConfig.onSet
+                ? this.applyOverride(schemaConfig.onSet, this.device, command.value)
+                : command.value;
+            const mapped = { ...command, code: schemaConfig.code, value };
+            if (!(0, util_2.deepEqual)(mapped, command)) {
+                this.log.debug('Override command %o => %o', command, mapped);
             }
-            if (!(0, util_2.deepEqual)(oldCommand, command)) {
-                this.log.debug('Override command %o => %o', command, oldCommand);
-                command.code = oldCommand.code;
-                command.value = oldCommand.value;
-            }
-        }
-        await super.sendCommands(commands, debounce);
+            return mapped;
+        });
+        await super.sendCommands(converted, debounce);
     }
 }
 exports.default = OverridedBaseAccessory;

@@ -1,3 +1,11 @@
+# 1.1.7
+
+- Add Node.js 26 to the supported runtime range and test on Node.js 22, 24 and 26.
+- Replace arbitrary JavaScript in device overrides with restricted conversion formulas. Existing opt-in settings are retained. **Upgrade note** — rewrite multi-statement scripts or expressions with side effects before updating. A failed conversion rejects the entire write batch.
+- Remove the camera installer dependency that brought in vulnerable versions of `tar`. Camera users need a compatible FFmpeg executable provided by Homebridge or on the service PATH. Live streaming requires SRTP, libx264 and libfdk_aac.
+- Keep signed camera URLs and session keys out of FFmpeg command logs. Test camera port selection, binary lookup and log redaction.
+- Include a reproducible dependency lockfile and check production dependencies before releasing. See [Homebridge certification request #1290](https://github.com/homebridge/plugins/issues/1290).
+
 # 1.1.6
 
 - Security (issue #22, reported by @mitsos1os): replace unbounded full Homebridge configuration backups with one rolling, owner-only Tuya settings snapshot (`tuya-settings-backup.json`). Exclude unrelated platform/accessory credentials and bridge settings.

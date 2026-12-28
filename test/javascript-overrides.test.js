@@ -27,7 +27,7 @@ function fixture(options = {}, id = 'device-a', overrides = {}) {
   const device = { id: 'device-a', uuid: 'uuid-a', product_id: 'product-a', name: 'Fixture', category: 'kg', online: true,
     schema: [{ code: 'raw', mode: 'rw', type: 'Integer', property: {} }, { code: 'switch_1', mode: 'rw', type: 'Boolean' }],
     status: [{ code: 'raw', value: 20 }, { code: 'switch_1', value: false }] };
-  const scripted = { code: 'raw', newCode: 'mapped', onGet: 'this.readCount++; value + (device.id === "device-a" ? 1 : 0)', onSet: 'this.writeCount++; value - 1', ...overrides };
+  const scripted = { code: 'raw', newCode: 'mapped', onGet: 'value + (device.id === "device-a" ? 1 : 0)', onSet: 'this.device.online ? value - 1 : 0', ...overrides };
   const platform = Object.create(TuyaPlatform.prototype);
   platform.options = options;
   options.deviceOverrides = [{ id, schema: [scripted] }];
@@ -40,7 +40,7 @@ function fixture(options = {}, id = 'device-a', overrides = {}) {
   return { accessory, platform, device, writes, warnings, scripted };
 }
 for (const [label, options] of [ ['missing', {}], ['false', {[key]:false}], ['string true', {[key]:'true'}], ['numeric one', {[key]:1}], ['null', {[key]:null}], ['inherited true', Object.create({[key]:true})] ]) {
-  test(`scripts cannot execute with ${label} opt-in`, async () => {
+  test(`expressions are disabled with ${label} opt-in`, async () => {
     const f = fixture(options);
     assert.deepEqual(f.accessory.getStatus('mapped'), {code:'mapped',value:20});
     const batch = [{code:'switch_1',value:true},{code:'mapped',value:42}];
@@ -50,18 +50,17 @@ for (const [label, options] of [ ['missing', {}], ['false', {[key]:false}], ['st
     assert.equal(f.writes.length, 0);
     assert.equal(f.device.status[1].value, false);
     assert.equal(batch[1].code, 'mapped');
-    assert.throws(() => f.accessory.eval('this.readCount++', f.device, 0), {hapStatus:-70402});
+    assert.throws(() => f.accessory.applyOverride('value + 1', f.device, 0), {hapStatus:-70402});
     assert.equal(f.accessory.readCount, 0);
   });
 }
 for (const id of ['device-a', 'uuid-a', 'product-a', 'global']) {
-  test(`explicit true preserves legacy read/write context for ${id} overrides`, async () => {
+  test(`explicit true preserves pure read/write expressions for ${id} overrides`, async () => {
     const f = fixture({[key]:true}, id);
     assert.deepEqual(f.accessory.getStatus('mapped'), {code:'mapped',value:21});
     await f.accessory.sendCommands([{code:'mapped',value:42}]);
     assert.deepEqual(f.writes, [{id:'device-a',commands:[{code:'raw',value:41}]}]);
-    assert.equal(f.accessory.readCount, 1);
-    assert.equal(f.accessory.writeCount, 1);
+    assert.equal(f.device.status[0].value, 41);
     f.platform.options[key] = false;
     assert.equal(f.accessory.getStatus('mapped').value, 41);
     await assert.rejects(f.accessory.sendCommands([{code:'mapped',value:44}]), {hapStatus:-70402});
@@ -86,8 +85,22 @@ test('enabled expression errors are reported without logging the expression or e
   assert.throws(() => f.accessory.getStatus('mapped'), {hapStatus:-70402});
   await assert.rejects(f.accessory.sendCommands([{code:'mapped',value:40}]), {hapStatus:-70402});
   assert.equal(f.writes.length, 0);
-  assert.ok(f.warnings.some(x => x.includes('JavaScript device override failed')));
+  assert.ok(f.warnings.some(x => x.includes('Device override expression failed')));
   assert.ok(!f.warnings.join('\n').includes('PRIVATE_MARKER'));
+});
+test('opt-in never permits arbitrary scripts or a partial command batch', async () => {
+  const f = fixture({[key]:true}, 'device-a', {onGet:'this.readCount++; value',onSet:'value - 1'});
+  f.platform.options.deviceOverrides[0].schema.push({code:'switch_1', onSet:'this.writeCount++; value'});
+  assert.throws(() => f.accessory.getStatus('mapped'), {hapStatus:-70402});
+  const commands = [{code:'mapped', value:42}, {code:'switch_1', value:true}];
+  for (const debounce of [false, true]) {
+    await assert.rejects(f.accessory.sendCommands(commands, debounce), {hapStatus:-70402});
+    assert.deepEqual(commands, [{code:'mapped', value:42}, {code:'switch_1', value:true}]);
+    assert.deepEqual(f.device.status, [{code:'raw',value:20}, {code:'switch_1',value:false}]);
+    assert.equal(f.accessory.sendQueue.size, 0);
+    assert.equal(f.writes.length, 0);
+    assert.equal(f.accessory.readCount + f.accessory.writeCount, 0);
+  }
 });
 test('runtime validation normalizes flags strictly, retains scripts, warns without dumping them', () => {
   for (const flag of [undefined, false, 'true', 1, true]) {
@@ -96,8 +109,8 @@ test('runtime validation normalizes flags strictly, retains scripts, warns witho
     assert.equal(f.platform.validate(),true);
     assert.equal(f.platform.options[key],flag === true);
     assert.equal(f.platform.options.deviceOverrides[0].schema[0].onGet,f.scripted.onGet);
-    assert.ok(f.warnings.some(x => x.includes(flag === true ? 'Unsafe JavaScript device overrides are enabled' : 'JavaScript device overrides are disabled')));
-    assert.ok(!f.warnings.join('\n').includes('this.readCount'));
+    assert.ok(f.warnings.some(x => x.includes(flag === true ? 'Device override expressions are enabled' : 'Device override expressions are disabled')));
+    assert.ok(!f.warnings.join('\n').includes(f.scripted.onGet));
   }
 });
 test('duplicate override merge cannot turn on the platform flag through a prototype key', () => {

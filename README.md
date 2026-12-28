@@ -1,18 +1,12 @@
-## v1.1.6 – Security and Privacy Improvements
+## v1.1.7 – Node.js 26 and Homebridge certification fixes
 
-This release introduces three security enhancements while preserving existing device support and functionality:
+Version 1.1.7 adds Node.js 26 support and fixes the findings from [Homebridge request #1290](https://github.com/homebridge/plugins/issues/1290). Most users can update and restart Homebridge without changing settings. QR sign-in, device identities, local IR hub support and the privacy fixes for [#20](https://github.com/Kosztyk/homebridge-tuya-without-developer-account/issues/20) and [#22](https://github.com/Kosztyk/homebridge-tuya-without-developer-account/issues/22) are retained.
 
-- **[#20 – Secure authentication logging](https://github.com/Kosztyk/homebridge-tuya-without-developer-account/issues/20):** Prevents Tuya access tokens, refresh tokens and other sensitive authentication data from appearing in Homebridge logs, including when debug mode is enabled.
-- **[#21 – JavaScript override security](https://github.com/Kosztyk/homebridge-tuya-without-developer-account/issues/21):** JavaScript execution in `onGet` and `onSet` device overrides is now disabled by default and requires explicit opt-in. Standard device overrides remain unaffected.
-- **[#22 – Configuration backup privacy](https://github.com/Kosztyk/homebridge-tuya-without-developer-account/issues/22):** Replaces unlimited full Homebridge configuration backups with a single rolling backup containing only Tuya plugin settings, preventing unnecessary retention of other plugins' credentials.
+**If you use custom conversions**, review your [device override expressions](#device-override-expressions) before updating. Arbitrary JavaScript can no longer run, even with the legacy opt-in enabled.
 
-### Upgrade notes
+**If you use Tuya cameras**, check that Homebridge can find FFmpeg. The plugin looks for the executable provided by an existing Homebridge installation, including Homebridge UI, then uses `ffmpeg` on the Homebridge service's `PATH`. It no longer installs its own copy. Live streams require SRTP, H.264 (`libx264`) and AAC-ELD (`libfdk_aac`). If you run Homebridge without the UI, make a compatible [Homebridge FFmpeg build](https://github.com/homebridge/ffmpeg-for-homebridge/releases) available to the service. Other devices do not need FFmpeg.
 
-No configuration changes are required for most users. Users relying on JavaScript-based device overrides must explicitly enable **Allow unsafe JavaScript device overrides** in the advanced plugin settings.
-
-Regression tests have been added for all three security fixes, and the GitHub Actions Test workflows have passed successfully.
-
-Special thanks to [@mitsos1os](https://github.com/mitsos1os) for identifying and responsibly reporting these issues.
+Special thanks to [@mitsos1os](https://github.com/mitsos1os) for reporting security issues #20, #21 and #22.
 
 
 ## 1.0.30
@@ -60,13 +54,13 @@ For motors that do not report live `percent_state` while moving, use `windowCove
 
 **Independent community plugin.** TUYA artwork is attributed in [BRANDING.md](BRANDING.md); this project is not endorsed by Tuya or Homebridge.
 
-Current version: **1.1.6**
+Current version: **1.1.7**
 
 ### Security update (issue #22): bounded, plugin-only settings backups
 
 Starting with 1.1.6, the custom Tuya settings UI keeps **one rolling backup** at `<Homebridge storage path>/tuya-settings-backup.json` (for example, `/var/lib/homebridge/tuya-settings-backup.json`). This snapshot contains the previous Tuya platform block (the first `TuyaNoDeveloperAccount` entry, or `null` if absent), its previous Adaptive Lighting guard state, a format version and timestamp. It excludes other platform/accessory entries, bridge settings and separate QR authentication files. Platform settings, Adaptive Lighting saves/repairs and HomeKit channel name saves/removals use the same file. The previous snapshot is atomically replaced on each backed-up write; on POSIX systems the new file is created with owner-only permissions (`0600`, subject to umask). A backup failure prevents the settings write. The snapshot may still contain private Tuya configuration; do not share it.
 
-**Restoring:** Stop Homebridge and close its settings UI. Inspect the snapshot locally. Replace only the first matching `TuyaNoDeveloperAccount` entry in the `platforms` array of `config.json` with `platformConfig` (or remove the first matching entry if the saved value is `null`). Leave all other configuration unchanged. Restore `adaptiveLightingState` to `tuya-adaptive-lighting.json` in the same storage directory, or remove that guard file if the saved value is `null`. Keep these files private, validate JSON, review any JavaScript override opt-in before restarting, then restart Homebridge. If the platform is missing and the snapshot has a non-null block, insert that block in `platforms`. Never replace the entire `config.json` with the snapshot. This is a manual rollback, not a full Homebridge backup.
+**Restoring:** Stop Homebridge and close its settings UI. Inspect the snapshot locally. Replace only the first matching `TuyaNoDeveloperAccount` entry in the `platforms` array of `config.json` with `platformConfig` (or remove the first matching entry if the saved value is `null`). Leave all other configuration unchanged. Restore `adaptiveLightingState` to `tuya-adaptive-lighting.json` in the same storage directory, or remove that guard file if the saved value is `null`. Keep these files private, validate JSON, review any device override expressions before restarting, then restart Homebridge. If the platform is missing and the snapshot has a non-null block, insert that block in `platforms`. Never replace the entire `config.json` with the snapshot. This is a manual rollback, not a full Homebridge backup.
 
 **Existing backups:** Older plugin releases may have left full-config backups alongside `config.json`. They are not removed automatically. Review and delete the following files if you no longer need them; they can contain credentials from unrelated plugins even if those credentials have since been removed. The plugin does not manage Homebridge's own backup system. Interrupted processes may also leave a private `tuya-settings-backup.json.tmp-*` temporary file; remove it only when no settings save is in progress.
 
@@ -80,13 +74,26 @@ find /var/lib/homebridge -maxdepth 1 -type f \
 
 After reviewing the list, delete only the files you no longer need. Do not delete the active `config.json` or unrelated Homebridge backups. Deleting files does not revoke credentials or guarantee erasure from external backups.
 
-### Security update (issue #21): JavaScript overrides require opt-in
+### Device override expressions
 
-`options.deviceOverrides[].schema[].onGet` and `onSet` are legacy JavaScript expressions, not a sandbox. They can execute arbitrary code with Homebridge's permissions (including reading credentials and files, making network requests, or changing devices). Do not enable them for unreviewed configurations copied from forums or issues.
+The optional `options.deviceOverrides[].schema[].onGet` and `onSet` fields accept a single conversion formula each. The setting is off by default. In **Advanced**, turn on **Enable device override expressions**, save and restart. For compatibility, the JSON setting remains `options.allowUnsafeJavaScriptOverrides` and requires the Boolean `true`. It applies to all overrides on that platform.
 
-Starting with 1.1.5, JavaScript execution is disabled unless the platform-level setting `options.allowUnsafeJavaScriptOverrides` is explicitly the JSON Boolean `true`. In the plugin settings, under Advanced, enable **Allow unsafe JavaScript device overrides (trusted code only)** only after reviewing every configured expression, then save and restart Homebridge. To opt in manually, add `"allowUnsafeJavaScriptOverrides": true` inside your existing `options` object (do not replace the object). Disable it by setting it to `false` or removing it and restarting.
+For a datapoint reported in tenths, the following schema entry shows how to read 225 as 22.5 and convert 22.5 back to 225 on write. Replace the code with the actual Tuya datapoint code and check the device's scale before using it.
 
-Existing scripts remain in your configuration. While disabled, scripted reads return the original datapoint value (which may not represent the intended HomeKit value); writes requiring `onSet` are rejected with a communication error instead of sending an unconverted value. Ordinary category, schema/code mappings, names and other non-script overrides continue to work. Review or remove any scripts you no longer need. The opt-in applies to all device, product and global overrides in this platform; it is not a security boundary once enabled. Issue #20's credential-log protections remain included.
+```json
+{
+  "code": "temp_set",
+  "onGet": "value / 10",
+  "onSet": "Math.round(value * 10)"
+}
+```
+
+- Use `value` for the incoming number, string or boolean. Read-only fields on `device` and `this.device` are `id`, `uuid`, `model`, `category`, `product_id`, `product_name`, `name` and `online`.
+- Arithmetic, comparisons, bitwise operations, logical operators, null coalescing and conditional expressions are supported. For example, `value === "open" ? 100 : 0` maps two states to percentages.
+- Supported conversions are `Number`, `String`, `Boolean`, `parseInt`, `parseFloat` and the `Math` functions `abs`, `ceil`, `floor`, `max`, `min`, `pow`, `round`, `sign`, `sqrt` and `trunc`.
+- Each formula is limited to 512 characters, 128 operations and 32 levels. Results must be finite numbers, booleans or strings of at most 4,096 characters. Statements, assignments, arbitrary method calls, object traversal and access to Homebridge internals are rejected.
+
+**Migration from 1.1.6 and earlier.** Saved formulas are retained. Replace multi-statement scripts with expressions such as `value * 2` or `!value`. While disabled, reads return the raw datapoint and writes requiring conversion are rejected. When enabled, unsupported conversions report a communication error. A failed write conversion cancels the entire batch before any command is queued or sent. Ordinary mappings, names and category overrides work with the setting off.
 
 ### Security update (issue #20)
 

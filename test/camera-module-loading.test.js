@@ -45,7 +45,7 @@ test('the published initializer loads under the tsx runner used by Homebridge ve
     assert.equal(result.status, 0, result.stderr || result.error?.message);
 });
 
-test('camera utilities also work when a stream is prepared under tsx', () => {
+test('camera port allocation works under tsx', () => {
     const entry = require.resolve('../dist/shared/util/TuyaStreamDelegate');
     const source = `
         const { TuyaStreamingDelegate } = require(${JSON.stringify(entry)});
@@ -65,7 +65,7 @@ test('camera utilities also work when a stream is prepared under tsx', () => {
     assert.equal(result.status, 0, result.stderr || result.error?.message);
 });
 
-test('camera preparation loads the ESM utilities and returns usable audio/video ports', async () => {
+test('camera preparation reserves separate audio and video UDP ports', async () => {
     const { delegate } = fixture();
     const request = prepareRequest();
     const calls = [];
@@ -77,6 +77,7 @@ test('camera preparation loads the ESM utilities and returns usable audio/video 
         assert.ok(Number.isInteger(response[media].port) && response[media].port > 0);
         assert.deepEqual(response[media].srtp_key, request[media].srtp_key);
     }
+    assert.notEqual(response.video.port, response.audio.port);
     assert.equal(delegate.pendingSessions[request.sessionID].videoIncomingPort, response.video.port);
 });
 
@@ -110,10 +111,68 @@ test('a missing prepared session returns one error and stops stream startup', as
     assert.equal(Object.keys(delegate.ongoingSessions).length, 0);
 });
 
-test('snapshot allocation errors after ESM loading reach the snapshot callback', async () => {
+test('snapshot allocation errors reach the snapshot callback', async () => {
     const { delegate } = fixture();
     const calls = [];
     await assert.doesNotReject(delegate.handleSnapshotRequest({ width: 640, height: 360 }, (...args) => calls.push(args)));
     assert.equal(calls.length, 1);
     assert.match(calls[0][0].message, /Camera allocation failed/);
+});
+
+test('camera selects Homebridge UI FFmpeg when available and falls back to PATH', t => {
+    const fs = require('node:fs');
+    const { resolveFfmpeg } = require('../dist/shared/util/CameraRuntime');
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'tuya-camera-'));
+    t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+    const file = path.join(dir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+    const resolve = (name, { paths }) => {
+        if (name === 'homebridge-config-ui-x') return path.join(dir, 'ui', 'index.js');
+        if (name === '@homebridge/camera-utils' && paths.includes(path.join(dir, 'ui'))) {
+            return path.join(dir, 'camera', 'index.js');
+        }
+        if (name === 'ffmpeg-for-homebridge' && paths.includes(path.join(dir, 'camera'))) {
+            return path.join(dir, 'index.js');
+        }
+        throw new Error('module missing');
+    };
+    assert.equal(resolveFfmpeg(resolve), 'ffmpeg');
+    fs.writeFileSync(file, '', {mode:0o700});
+    assert.equal(resolveFfmpeg(resolve), file);
+    assert.equal(resolveFfmpeg(() => { throw new Error('no UI'); }), 'ffmpeg');
+});
+
+test('stream logs omit signed camera URLs, session keys and FFmpeg diagnostic text', async t => {
+    const { EventEmitter } = require('node:events');
+    const { PassThrough } = require('node:stream');
+    const { FfmpegStreamingProcess } = require('../dist/shared/util/FfmpegStreamingProcess');
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    const output = [];
+    const record = message => output.push(message);
+    const secret = 'CAMERA_PRIVATE_MARKER';
+    t.mock.method(require('node:child_process'), 'spawn', () => child);
+    new FfmpegStreamingProcess('test', 'ffmpeg', ['-i', 'rtsp://example/test?' + secret, '-srtp_out_params', secret],
+        { debug:record, warn:record, info:record, error:record }, {}, () => {});
+    child.stderr.end('[error] ' + secret + '\n');
+    assert.ok(output.some(line => line.includes('stream error')));
+    assert.ok(!output.join('\n').includes(secret));
+});
+
+test('snapshot rejects failed camera input without exposing credentials', async t => {
+    const { EventEmitter } = require('node:events');
+    const { PassThrough } = require('node:stream');
+    const child = Object.assign(new EventEmitter(), {stdout: new PassThrough(), stderr: new PassThrough()});
+    const { delegate, errors } = fixture();
+    const secret = 'PRIVATE_SNAPSHOT_MARKER';
+    delegate.camera.log.debug = message => errors.push(message);
+    delegate.retrieveDeviceRTSP = async () => 'rtsp://example/test?' + secret;
+    t.mock.method(require('node:child_process'), 'spawn', () => {
+        queueMicrotask(() => {
+            child.stderr.end('unavailable ' + secret);
+            child.emit('close', 1);
+        });
+        return child;
+    });
+    await assert.rejects(delegate.fetchSnapshot());
+    assert.ok(errors.some(line => line.includes('Failed to fetch snapshot')));
+    assert.ok(!errors.join('\n').includes(secret));
 });

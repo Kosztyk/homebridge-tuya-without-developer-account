@@ -4,6 +4,10 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      NPM_TOKEN:
+        required: false
 
 jobs:
   publish:
@@ -13,18 +17,32 @@ jobs:
       id-token: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: 24
           registry-url: https://registry.npmjs.org
+
+      - name: Check registry for this exact version
+        id: registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          spec=$(node -p "const p = require('./package.json'); p.name + '@' + p.version")
+          if npm view "$spec" version --json > "$RUNNER_TEMP/registry-version.json"; then
+            echo "Already published $spec"
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            node -e "if (require(process.argv[1]).error?.code !== 'E404') process.exit(1)" "$RUNNER_TEMP/registry-version.json"
+          fi
 
       - name: Pack check
         run: npm pack --dry-run
 
       - name: Publish
+        if: steps.registry.outputs.published != 'true'
         run: npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

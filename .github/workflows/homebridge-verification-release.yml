@@ -5,16 +5,21 @@ on:
     paths: [.github/workflows/homebridge-verification-release.yml]
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 jobs:
   release-current-version:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
-          node-version: 22
-          registry-url: https://registry.npmjs.org
+          node-version: 26
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm pack --dry-run
       - name: Create the tagged GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -37,7 +42,7 @@ jobs:
               record = api('/contents/' + name + '?ref=' + source_sha)
               return base64.b64decode(record['content']).decode()
           package = json.loads(source_file('package.json'))
-          # Create the release for the existing source tag. npm publishing follows in this workflow.
+          # Create a tag at the tested commit, then publish the same revision.
           tag = 'v' + package['version']
           try:
               existing = api('/releases/tags/' + tag)
@@ -69,21 +74,11 @@ jobs:
           print('Created release: ' + release['html_url'])
           PYTHON
 
-      - name: Publish the release version to npm if not already present
-        shell: bash
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          PKG_NAME="$(node -p 'require("./package.json").name')"
-          PKG_VERSION="$(node -p 'require("./package.json").version')"
-          if npm view "${PKG_NAME}@${PKG_VERSION}" version >/dev/null 2>&1; then
-            echo "${PKG_NAME}@${PKG_VERSION} already exists on npm; skipping publish."
-          else
-            if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-              echo 'NPM_TOKEN secret is missing; publish the npm package manually.' >&2
-              exit 1
-            fi
-            npm pack --dry-run
-            npm publish --access public
-          fi
+  publish:
+    needs: release-current-version
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/npm-publish.yml
+    secrets:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

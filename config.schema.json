@@ -167,11 +167,11 @@
                       },
                       "onGet": {
                         "type": "string",
-                        "description": "Trusted JavaScript expression; requires options.allowUnsafeJavaScriptOverrides to be true."
+                        "description": "A single restricted value conversion. Enable device override expressions under Advanced to apply it."
                       },
                       "onSet": {
                         "type": "string",
-                        "description": "Trusted JavaScript expression; requires options.allowUnsafeJavaScriptOverrides to be true."
+                        "description": "A single restricted value conversion. Enable device override expressions under Advanced to apply it."
                       }
                     }
                   }
@@ -549,8 +549,8 @@
           },
           "allowUnsafeJavaScriptOverrides": {
             "type": "boolean",
-            "title": "Allow unsafe JavaScript device overrides (trusted code only)",
-            "description": "Off by default. onGet/onSet can execute arbitrary code with Homebridge permissions, including access to files, credentials and the network. Enable only after reviewing all overrides. Disabled scripted reads use raw values; writes requiring onSet are rejected. Save and restart.",
+            "title": "Enable device override expressions",
+            "description": "Off by default. Allow restricted onGet and onSet formulas such as value / 10. Convert legacy scripts to single expressions before enabling. Unsupported conversions fail with a communication error.",
             "default": false
           }
         }

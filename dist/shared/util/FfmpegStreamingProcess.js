@@ -9,7 +9,8 @@ const os_1 = __importDefault(require("os"));
 const readline_1 = __importDefault(require("readline"));
 class FfmpegStreamingProcess {
     constructor(sessionId, videoProcessor, ffmpegArgs, log, delegate, callback) {
-        log.debug(`Stream command: ${videoProcessor} ${ffmpegArgs.map(value => JSON.stringify(value)).join(' ')}`);
+        // Stream arguments include a signed RTSP URL and SRTP session keys.
+        log.debug('Starting FFmpeg camera stream.');
         let started = false;
         const startTime = Date.now();
         this.process = (0, child_process_1.spawn)(videoProcessor, ffmpegArgs, { env: process.env });
@@ -43,7 +44,7 @@ class FfmpegStreamingProcess {
                 callback = undefined;
             }
             if (line.match(/\[(panic|fatal|error)\]/)) {
-                log.error(line);
+                log.error('FFmpeg reported a camera stream error. Check camera connectivity and codec support.');
             }
         });
         this.process.on('error', (error) => {

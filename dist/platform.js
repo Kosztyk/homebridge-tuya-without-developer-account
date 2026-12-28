@@ -455,9 +455,9 @@ class TuyaPlatform {
       deviceOverride.schema = validSchema;
     }
     if (this.options.allowUnsafeJavaScriptOverrides === true) {
-      this.log.warn('[Tuya QR] Unsafe JavaScript device overrides are enabled. Trusted scripts run with Homebridge permissions; review all device overrides.');
+      this.log.warn('[Tuya QR] Device override expressions are enabled. Only supported value conversions can run. Review any legacy onGet and onSet scripts.');
     } else if (hasJavaScriptOverrides) {
-      this.log.warn('[Tuya QR] JavaScript device overrides are disabled. Scripted reads use raw values and writes requiring onSet are rejected. Review overrides before explicitly enabling allowUnsafeJavaScriptOverrides.');
+      this.log.warn('[Tuya QR] Device override expressions are disabled. Reads use raw values and writes requiring onSet are rejected. Review conversions before enabling them in Advanced settings.');
     }
     return true;
   }

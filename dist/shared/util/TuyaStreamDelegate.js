@@ -3,18 +3,7 @@
 /* eslint-disable max-len */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.TuyaStreamingDelegate = void 0;
-// camera-utils v3 is ESM. Import it only when a camera operation needs it,
-// rather than requiring its dependency graph during CommonJS plugin startup.
-let cameraUtilsPromise;
-function loadCameraUtils() {
-    if (!cameraUtilsPromise) {
-        cameraUtilsPromise = import("@homebridge/camera-utils").catch(error => {
-            cameraUtilsPromise = undefined;
-            throw error;
-        });
-    }
-    return cameraUtilsPromise;
-}
+const { resolveFfmpeg } = require("./CameraRuntime");
 const child_process_1 = require("child_process");
 const dgram_1 = require("dgram");
 const FfmpegStreamingProcess_1 = require("./FfmpegStreamingProcess");
@@ -156,14 +145,12 @@ class TuyaStreamingDelegate {
     }
     async prepareStream(request, callback) {
         try {
-            const camera_utils_1 = await loadCameraUtils();
-            const videoIncomingPort = await (0, camera_utils_1.reservePorts)({
-                count: 1,
-            });
+            // Match the single-port UDP reservation used by the original camera helper.
+            const { pickPort } = await import("pick-port");
+            const options = { type: 'udp', reserveTimeout: 15 };
+            const videoIncomingPort = await pickPort(options);
             const videoSSRC = this.hap.CameraController.generateSynchronisationSource();
-            const audioIncomingPort = await (0, camera_utils_1.reservePorts)({
-                count: 1,
-            });
+            const audioIncomingPort = await pickPort(options);
             const audioSSRC = this.hap.CameraController.generateSynchronisationSource();
             const sessionInfo = {
                 address: request.targetAddress,
@@ -172,12 +159,12 @@ class TuyaStreamingDelegate {
                 audioPort: request.audio.port,
                 audioSRTP: Buffer.concat([request.audio.srtp_key, request.audio.srtp_salt]),
                 audioSSRC: audioSSRC,
-                audioIncomingPort: audioIncomingPort[0],
+                audioIncomingPort,
                 videoCryptoSuite: request.video.srtpCryptoSuite,
                 videoPort: request.video.port,
                 videoSRTP: Buffer.concat([request.video.srtp_key, request.video.srtp_salt]),
                 videoSSRC: videoSSRC,
-                videoIncomingPort: videoIncomingPort[0],
+                videoIncomingPort,
             };
             const response = {
                 video: {
@@ -241,7 +228,7 @@ class TuyaStreamingDelegate {
             this.camera.log.error('Error finding session information.');
             return callback(new Error('Error finding session information'));
         }
-        const camera_utils_1 = await loadCameraUtils();
+        const ffmpegPath = resolveFfmpeg();
         const vcodec = 'libx264';
         const mtu = 1316; // request.video.mtu is not used
         const fps = request.video.fps;
@@ -300,7 +287,7 @@ class TuyaStreamingDelegate {
             }, request.video.rtcp_interval * 5 * 1000);
         });
         activeSession.socket.bind(sessionInfo.videoIncomingPort);
-        activeSession.mainProcess = new FfmpegStreamingProcess_1.FfmpegStreamingProcess(request.sessionID, camera_utils_1.defaultFfmpegPath, ffmpegArgs, this.camera.log, this, callback);
+        activeSession.mainProcess = new FfmpegStreamingProcess_1.FfmpegStreamingProcess(request.sessionID, ffmpegPath, ffmpegArgs, this.camera.log, this, callback);
         this.ongoingSessions[request.sessionID] = activeSession;
         delete this.pendingSessions[request.sessionID];
     }
@@ -309,7 +296,7 @@ class TuyaStreamingDelegate {
             this.camera.log.debug('Device is currently offline.');
             throw new Error('Device is currently offline.');
         }
-        const camera_utils_1 = await loadCameraUtils();
+        const ffmpegPath = resolveFfmpeg();
         // TODO: Check if there is a stream already running to fetch snapshot.
         const rtspUrl = await this.retrieveDeviceRTSP();
         const ffmpegArgs = [
@@ -323,30 +310,24 @@ class TuyaStreamingDelegate {
             '-',
         ];
         return new Promise((resolve, reject) => {
-            this.camera.log.debug(`Running Snapshot command: ${camera_utils_1.defaultFfmpegPath} ${ffmpegArgs.map(value => JSON.stringify(value)).join(' ')}`);
-            const ffmpeg = (0, child_process_1.spawn)(camera_utils_1.defaultFfmpegPath, ffmpegArgs.map(x => x.toString()), { env: process.env });
-            let errors = [];
+            this.camera.log.debug('Starting FFmpeg snapshot.');
+            const ffmpeg = (0, child_process_1.spawn)(ffmpegPath, ffmpegArgs.map(x => x.toString()), { env: process.env });
             let snapshotBuffer = Buffer.alloc(0);
             ffmpeg.stdout.on('data', (data) => {
                 snapshotBuffer = Buffer.concat([snapshotBuffer, data]);
             });
             ffmpeg.on('error', (error) => {
-                this.camera.log.error(`FFmpeg process creation failed: ${error.message} - Showing "offline" image instead.`);
+                this.camera.log.error('FFmpeg could not start. Check the Homebridge FFmpeg installation or service PATH.');
                 reject('Failed to fetch snapshot.');
             });
-            ffmpeg.stderr.on('data', (data) => {
-                errors = errors.slice(-5);
-                errors.push(data.toString().replace(/(\r\n|\n|\r)/gm, ' '));
-            });
+            // FFmpeg diagnostics can contain signed camera URLs.
+            ffmpeg.stderr.resume();
             ffmpeg.on('close', () => {
                 if (snapshotBuffer.length > 0) {
                     resolve(snapshotBuffer);
                 }
                 else {
                     this.camera.log.error('Failed to fetch snapshot. Showing "offline" image instead.');
-                    if (errors.length > 0) {
-                        this.camera.log.error(errors.join(' - '));
-                    }
                     reject('Unable to fetch snapshot.');
                 }
             });
