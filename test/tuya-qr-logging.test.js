@@ -102,10 +102,10 @@ test('cloud error responses keep vendor text out of device and MQTT warnings', a
   const failure = { success: false, code: '1106', msg: marker + 'vendor-echo', result: tokens };
   mockHttps(t, Array(5).fill(failure));
   const manager = new DeviceManager(api, true);
-  await manager.updateDevices(['fixture']);
+  await assert.rejects(manager.updateDevices(['fixture']), { message: 'Tuya device list unavailable (code=1106).' });
   await manager.getDeviceSchema('fixture');
   await manager.sendCommands('fixture', [{ code: 'switch', value: true }]);
-  await manager.getSceneList('fixture');
+  await assert.rejects(manager.getSceneList('fixture'), { message: 'Tuya scene list unavailable (code=1106).' });
   await new SharingMQ(api, [], [], console, true).connect();
   assert.match(logs.join('\n'), /device specification.*code=1106/);
   assert.match(logs.join('\n'), /MQTT config failed \(code=1106\)/);

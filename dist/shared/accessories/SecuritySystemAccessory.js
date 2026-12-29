@@ -116,13 +116,19 @@ class SecuritySystemAccessory extends BaseAccessory_1.default {
             return this.mapTuyaModeToHomeKit(this.getStatus(masterModeSchema.code)?.value, false);
         })
             .onSet(async (value) => {
-            this.isNightArm = value === this.Characteristic.SecuritySystemTargetState.NIGHT_ARM;
+            const night = value === this.Characteristic.SecuritySystemTargetState.NIGHT_ARM;
             const commands = [{ code: masterModeSchema.code, value: this.mapHomeKitTargetToTuya(value) }];
             const sosStateSchema = this.getSchema(...SCHEMA_CODE.SOS_STATE);
             if (sosStateSchema && value === this.Characteristic.SecuritySystemTargetState.DISARM) {
                 commands.push({ code: sosStateSchema.code, value: false });
             }
-            await this.sendCommands(commands, true);
+            // Keep each arm/disarm transition intact. Tuya shares "home" for
+            // stay and night modes, so only change our hint after acceptance.
+            await this.sendCommands(commands);
+            if (this.isNightArm !== night) {
+                this.isNightArm = night;
+                await this.updateAllValues();
+            }
         });
     }
     configureAlarmType(service) {

@@ -29,7 +29,8 @@ class IRControlHubSubAccessory extends BaseAccessory_1.default {
             if (value === false) {
                 return;
             }
-            this.sendInfraredCommands(key);
+            const accepted = await this.sendInfraredCommands(key).catch(() => false);
+            if (accepted === false) throw this.commandFailed();
             setTimeout(() => {
                 service.getCharacteristic(this.Characteristic.On).updateValue(false);
             }, 150);
@@ -41,10 +42,10 @@ class IRControlHubSubAccessory extends BaseAccessory_1.default {
         if (key.learning_code) {
             const buffer = (0, InfraredTool_1.internalCodeToBase64)(key.learning_code, { trimPadding: true, endian: 'LE' });
             const commands = [{ 'code': 'key_data', 'value': buffer }];
-            await this.deviceManager.sendCommands(parent_id || id, commands);
+            return this.deviceManager.sendCommands(parent_id || id, commands);
         }
         else {
-            await this.deviceManager.sendInfraredCommands(parent_id, id, category_id, remote_index, key.key, key.key_id);
+            return this.deviceManager.sendInfraredCommands(parent_id, id, category_id, remote_index, key.key, key.key_id);
         }
     }
 }

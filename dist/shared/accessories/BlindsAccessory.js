@@ -411,10 +411,9 @@ class BlindsAccessory extends BaseAccessory_1.default {
         return currentPosition;
     }
     async stopAtCurrentPosition(controlSchema, targetSchema, reason = 'tap') {
-        this.clearExternalMovementTimer();
-        this.clearHomeKitMovementTimer();
-        const currentPosition = this.setLocalStoppedAtCurrentPosition();
-        this.clearExternalMovementTarget();
+        const options = this.getWindowCoveringOptions();
+        const currentPosition = this.normalizeHomeKitEndpointPosition(
+            options.estimatePositionOnStop === false ? this.getCurrentHomeKitPosition() : this.getEstimatedHomeKitPosition());
         const commands = [];
         if (controlSchema) {
             commands.push({ code: controlSchema.code, value: this.getStopCommandForControlSchema(controlSchema) });
@@ -425,6 +424,9 @@ class BlindsAccessory extends BaseAccessory_1.default {
         if (commands.length) {
             await this.sendCommands(commands, false);
         }
+        this.clearExternalMovementTimer();
+        this.clearHomeKitMovementTimer();
+        this.clearExternalMovementTarget();
         this.setLocalStoppedAtCurrentPosition(currentPosition);
         if (reason === 'tap-to-stop' && this.getWindowCoveringOptions().doubleClickToClose !== false && (this.lastStoppedDirection === 1 || this.lastStoppedDirection === -1)) {
             // Keep a very short reversal window after a tap-to-stop. This makes
@@ -640,11 +642,17 @@ class BlindsAccessory extends BaseAccessory_1.default {
             else if (!reversedByDoubleTap) {
                 this.clearPartialResumeTapWindow();
             }
+            // Only advertise movement after Tuya accepts the target.
+            const usePercent = targetSchema && targetSchema.code !== 'control' && targetSchema.code !== 'mach_operate';
+            const command = usePercent
+                ? { code: targetSchema.code, value: this.homeKitPositionToRaw(targetPos) }
+                : { code: controlSchema?.code, value: this.positionToControlValue(targetPos) };
+            this.markHomeKitCommandEchoWindow();
+            await this.sendCommands([command], true);
             this.stoppedHoldUntil = 0;
             this.targetPosition = targetPos;
             this.markMovementStart(currentPosition, targetPos);
             service.updateCharacteristic(this.Characteristic.PositionState, this.getPositionStateValue());
-            this.markHomeKitCommandEchoWindow();
             this.clearExternalMovementTarget();
             this.clearExternalMovementTimer();
             this.clearHomeKitMovementTimer();
@@ -653,21 +661,15 @@ class BlindsAccessory extends BaseAccessory_1.default {
                 clearTimeout(this.positionResetTimer);
                 this.positionResetTimer = undefined;
             }
-            // If we have a percent_control schema, use it directly, applying optional inversion
-            if (targetSchema && targetSchema.code !== 'control' && targetSchema.code !== 'mach_operate') {
-                const rawTargetPos = this.homeKitPositionToRaw(targetPos);
-                await this.sendCommands([{ code: targetSchema.code, value: rawTargetPos }], true);
+            if (usePercent) {
                 this.scheduleHomeKitMovementSettle(targetPos, 'homekit percent target');
             }
-            else if (controlSchema) {
-                // Otherwise, use the control schema (open/close/stop), applying optional reverseControl
-                const controlValue = this.positionToControlValue(targetPos);
-                await this.sendCommands([{ code: controlSchema.code, value: controlValue }], true);
+            else {
                 // Schedule idle reset after 30 seconds if device doesn't report position
                 // This prevents the blinds from continuously moving
                 this.scheduleHomeKitMovementSettle(targetPos, 'homekit control target');
                 this.positionResetTimer = setTimeout(() => {
-                    this._resetToIdle();
+                    this._resetToIdle().catch(() => this.log.warn('Tuya did not confirm the automatic stop.'));
                 }, 30 * 1000);
             }
         });
@@ -730,13 +732,13 @@ class BlindsAccessory extends BaseAccessory_1.default {
     /**
      * Reset control to idle state after position movement completes.
      */
-    _resetToIdle() {
+    async _resetToIdle() {
+        this.positionResetTimer = undefined;
         const controlSchema = this.getSchema(...SCHEMA_CODE.CONTROL);
         if (controlSchema) {
+            await this.sendCommands([{ code: controlSchema.code, value: this.getStopCommandForControlSchema(controlSchema) }]);
             this.setLocalStoppedAtCurrentPosition();
-            this.sendCommands([{ code: controlSchema.code, value: this.getStopCommandForControlSchema(controlSchema) }]);
         }
-        this.positionResetTimer = undefined;
     }
     clearHomeKitMovementTimer() {
         if (this.homeKitMovementTimer) {

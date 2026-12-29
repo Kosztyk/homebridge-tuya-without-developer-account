@@ -1,3 +1,11 @@
+# 1.1.8
+
+- Preserve cached accessories when a Tuya home, device or scene list fails or is malformed. Defer cleanup while device specifications are missing.
+- Retry startup automatically after connectivity returns. Cached devices report **No Response** until their handlers are ready.
+- Keep the working MQTT connection during renewal. Retry failed credential requests and broker disconnections, and cancel timers on shutdown.
+- Wait for Tuya to accept immediate and grouped commands. Report failures to HomeKit, preserve newer device reports and avoid automatically repeating timed-out cloud commands or scenes.
+- **Smart lock migration.** Replace the nonfunctional lock control with read-only contact sensors for lock motor status and door position where available. Review automations that referenced the old service. Use Tuya Smart or Smart Life for lock and unlock commands.
+
 # 1.1.7
 
 - Add Node.js 26 to the supported runtime range and test on Node.js 22, 24 and 26.

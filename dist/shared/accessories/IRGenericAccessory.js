@@ -28,7 +28,8 @@ class IRGenericAccessory extends BaseAccessory_1.default {
             if (value === false) {
                 return;
             }
-            this.sendInfraredCommands(key);
+            const accepted = await this.sendInfraredCommands(key).catch(() => false);
+            if (accepted === false) throw this.commandFailed();
             setTimeout(() => {
                 service.getCharacteristic(this.Characteristic.On).updateValue(false);
             }, 150);
@@ -38,10 +39,10 @@ class IRGenericAccessory extends BaseAccessory_1.default {
         const { parent_id, id } = this.device;
         const { category_id, remote_index } = this.device.remote_keys;
         if (key.learning_code) {
-            await this.deviceManager.sendInfraredDIYCommands(parent_id, id, key.learning_code);
+            return this.deviceManager.sendInfraredDIYCommands(parent_id, id, key.learning_code);
         }
         else {
-            await this.deviceManager.sendInfraredCommands(parent_id, id, category_id, remote_index, key.key, key.key_id);
+            return this.deviceManager.sendInfraredCommands(parent_id, id, category_id, remote_index, key.key, key.key_id);
         }
     }
 }

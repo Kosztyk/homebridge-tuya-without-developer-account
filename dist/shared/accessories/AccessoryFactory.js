@@ -79,6 +79,8 @@ class AccessoryFactory {
         if (!handler) {
             platform.log.warn(`Unsupported device: ${device.name}.`);
             handler = new BaseAccessory_1.default(platform, accessory);
+        } else {
+            platform.releaseCachedReads?.(accessory);
         }
         handler.configureServices();
         handler.configureStatusActive();

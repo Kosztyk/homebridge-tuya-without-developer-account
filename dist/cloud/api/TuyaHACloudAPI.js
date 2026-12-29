@@ -10,7 +10,7 @@ const crypto_1 = __importDefault(require("crypto"));
 const util_1 = require("../../shared/util/util");
 const Logger_1 = require("../../shared/util/Logger");
 const networkErrorCodes = new Set([
-    'EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT',
+    'ABORT_ERR', 'EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT',
     'EHOSTUNREACH', 'ENETUNREACH', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
 ]);
 const cloudOperations = new Map([
@@ -133,10 +133,13 @@ class TuyaHACloudAPI {
         return this.requestWithDiagnostics(operation, async () => new Promise((resolve, reject) => {
             const req = https_1.default.request({
                 host: new URL(endpoint).host,
+                signal: AbortSignal.timeout(10000),
                 method,
                 path,
                 headers: body ? { 'Content-Type': 'application/json' } : undefined,
             }, response => {
+                response.on('error', reject);
+                response.on('aborted', () => reject(new Error('Incomplete Tuya response.')));
                 response.setEncoding('utf8');
                 let rawData = '';
                 response.on('data', chunk => rawData += chunk);
@@ -157,7 +160,7 @@ class TuyaHACloudAPI {
             req.end();
         }), { retriesMax: 3, interval: 500, exponential: true, factor: 2, jitter: 100 });
     }
-    async refreshAccessTokenIfNeed(force = false) {
+    async refreshAccessTokenIfNeed(force = false, deadline) {
         if (!this.isLogin()) {
             return false;
         }
@@ -170,7 +173,7 @@ class TuyaHACloudAPI {
         this.refreshTokenInProgress = true;
         try {
             this.log.info('Refreshing Tuya Home Assistant QR access token.');
-            const response = await this.request('GET', `/v1.0/m/token/${this.tokenInfo.refresh_token}`, null, null, { skipRefresh: true, skipSignInvalidRetry: true });
+            const response = await this.request('GET', `/v1.0/m/token/${this.tokenInfo.refresh_token}`, null, null, { skipRefresh: true, skipSignInvalidRetry: true, deadline });
             if (response && response.success) {
                 const result = response.result || {};
                 const tokenInfo = {
@@ -200,8 +203,12 @@ class TuyaHACloudAPI {
         return res && res.success === false && (String(res.code) === '-9999999' || String(res.msg || '').toLowerCase().includes('sign invalid'));
     }
     async request(method, path, params, body, requestOptions = {}) {
+        // A transport timeout does not tell us whether a command ran. Never
+        // replay a write on that basis (including a feed or a scene).
+        const command = method === 'POST' && (path.endsWith('/commands') || path === '/v1.0/m/scene/ha/trigger');
+        const deadline = requestOptions.deadline ?? (command ? Date.now() + 7000 : undefined);
         if (!requestOptions.skipRefresh && !this.refreshTokenInProgress) {
-            await this.refreshAccessTokenIfNeed(false);
+            await this.refreshAccessTokenIfNeed(false, deadline);
         }
         const rid = (0, util_1.generateUUID)();
         const sid = '';
@@ -235,12 +242,20 @@ class TuyaHACloudAPI {
             requestPath += '?' + new URLSearchParams(finalParams).toString();
         }
         const res = await this.requestWithDiagnostics(cloudOperation(path), async () => new Promise((resolve, reject) => {
+            const timeout = deadline === undefined ? 10000 : Math.min(5000, deadline - Date.now());
+            if (timeout <= 0) {
+                reject(Object.assign(new Error('Tuya request deadline exceeded.'), { code: 'ETIMEDOUT' }));
+                return;
+            }
             const req = https_1.default.request({
                 host: new URL(this.endpoint).host,
+                signal: AbortSignal.timeout(timeout),
                 method,
                 path: requestPath,
                 headers,
             }, response => {
+                response.on('error', reject);
+                response.on('aborted', () => reject(new Error('Incomplete Tuya response.')));
                 response.setEncoding('utf8');
                 let rawData = '';
                 response.on('data', chunk => rawData += chunk);
@@ -268,12 +283,12 @@ class TuyaHACloudAPI {
                 req.write(JSON.stringify(finalBody));
             }
             req.end();
-        }), { retriesMax: 5, interval: 300, exponential: true, factor: 2, jitter: 100 });
+        }), { retriesMax: deadline === undefined ? 2 : 0, interval: 300, exponential: true, factor: 2, jitter: 100 });
         if (!requestOptions.skipSignInvalidRetry && this.isSignInvalidResponse(res)) {
             this.log.warn('Tuya returned sign invalid. Forcing token refresh and retrying request once.');
-            const refreshed = await this.refreshAccessTokenIfNeed(true);
+            const refreshed = await this.refreshAccessTokenIfNeed(true, deadline);
             if (refreshed) {
-                return this.request(method, path, params, body, { ...requestOptions, skipSignInvalidRetry: true });
+                return this.request(method, path, params, body, { ...requestOptions, deadline, skipRefresh: true, skipSignInvalidRetry: true });
             }
         }
         return res;

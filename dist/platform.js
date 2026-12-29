@@ -56,18 +56,41 @@ class TuyaPlatform {
     }
 
     this.log.debug("Finished initializing Tuya QR-only platform");
-    this.api.on("didFinishLaunching", async () => {
-      try {
-        this.log.debug("Executed didFinishLaunching callback");
-        await this.initDevices();
-      } catch (error) {
-        // Homebridge does not await EventEmitter listeners. Never allow an
-        // initialization rejection to become an unhandled promise rejection
-        // that terminates the child bridge process.
-        this.log.error(`[Tuya QR] Device initialization failed: ${formatPlatformError(error)}`);
-        this.log.error('[Tuya QR] Initialization did not complete; review the error above and restart Homebridge after resolving it.');
-      }
+    this.retryDelay = 10000;
+    this.unavailable = () => {
+      const { HapStatusError, HAPStatus } = this.api.hap;
+      throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    };
+    this.api.on('didFinishLaunching', () => this.tryInitDevices());
+    this.api.on('shutdown', () => {
+      this.stopped = true;
+      if (this.retryTimer) clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+      this.deviceManager?.stopMQ();
     });
+  }
+
+  async tryInitDevices() {
+    if (this.stopped || this.initialized || this.initializing || this.retryTimer) return;
+    this.initializing = true;
+    try {
+      await this.initDevices();
+      if (!this.stopped) this.initialized = true;
+    } catch (error) {
+      // Homebridge does not await event listeners. Own exactly one retry,
+      // including when the error comes from a timer rather than initial launch.
+      if (this.stopped) return;
+      this.log.error(`[Tuya QR] Device initialization failed: ${formatPlatformError(error)}`);
+      this.log.error(`[Tuya QR] Initialization did not complete. Keeping cached accessories and retrying in ${this.retryDelay / 1000}s.`);
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = undefined;
+        return this.tryInitDevices();
+      }, this.retryDelay);
+      this.retryTimer.unref?.();
+      this.retryDelay = Math.min(this.retryDelay * 2, 300000);
+    } finally {
+      this.initializing = false;
+    }
   }
 
   validate() {
@@ -465,7 +488,31 @@ class TuyaPlatform {
   configureAccessory(accessory) {
     this.log.info("Loading accessory from cache:", accessory.displayName);
     AccessoryFactory.configAccessory(this, accessory);
+    this.guardCachedAccessory(accessory);
     this.cachedAccessories.push(accessory);
+  }
+
+  guardCachedAccessory(accessory) {
+    // HAP otherwise accepts writes to a cached characteristic without a setter.
+    // Keep accessory metadata and HomeKit-assigned names usable during outages.
+    for (const service of accessory.services || []) {
+      if (service.UUID === this.Service.AccessoryInformation.UUID) continue;
+      for (const c of service.characteristics || []) {
+        if (c.UUID === this.Characteristic.Name.UUID || c.UUID === this.Characteristic.ConfiguredName.UUID) continue;
+        if (c.props.perms.includes('pr')) c.onGet(this.unavailable);
+        if (c.props.perms.includes('pw')) c.onSet(this.unavailable);
+      }
+    }
+  }
+
+  releaseCachedReads(accessory) {
+    // Push-only sensors and static characteristics use updateValue without
+    // installing an onGet handler. Leave stale writes blocked until onSet.
+    for (const service of accessory.services) {
+      for (const c of service.characteristics) {
+        if (c.getHandler === this.unavailable) c.removeOnGet();
+      }
+    }
   }
 
   getAuthFile(userCode) {
@@ -505,10 +552,31 @@ class TuyaPlatform {
     this.log.info("[Tuya QR] Saved authorization in Homebridge storage.");
   }
 
+  async saveCompleteInventory() {
+    const manager = this.deviceManager;
+    if (this.stopped || manager.missingSchemas.size || this.savedInventory === manager) return;
+    const dir = this.api.user.persistPath();
+    const uid = manager.api.tokenInfo?.uid || "unknown";
+    const file = path.join(dir, `TuyaDeviceList.${uid}.json`);
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(file, JSON.stringify(manager.devices, null, 2));
+    this.savedInventory = manager;
+    this.log.info("Device list saved at %s", file);
+  }
+
   async initDevices() {
-    const devices = await this.initQrCloudProject();
-    if (!devices || !this.deviceManager) {
+    if (this.catalogReady) {
+      // A single temporarily unavailable specification should not take the
+      // healthy devices offline or start another MQTT session.
+      await this.deviceManager.retryMissingSchemas();
+      await this.saveCompleteInventory();
+      if (!this.stopped) this.restoreAccessories();
       return;
+    }
+    const devices = await this.initQrCloudProject();
+    if (this.stopped) return;
+    if (!Array.isArray(devices) || !this.deviceManager) {
+      throw new Error('Tuya discovery returned no usable inventory.');
     }
 
     this.configHash = new ConfigHash(this.api.user.storagePath(), "tuya-cloud-configs");
@@ -557,29 +625,47 @@ class TuyaPlatform {
     await this.deviceManager.updateInfraredRemotes(devices);
     this.log.info(`[Tuya QR] Got ${devices.length} device(s) and scene(s).`);
 
-    const uid = this.deviceManager.api.tokenInfo?.uid || "unknown";
-    const file = path.join(this.api.user.persistPath(), `TuyaDeviceList.${uid}.json`);
-    this.log.info("Device list saved at %s", file);
-    if (!fs.existsSync(this.api.user.persistPath())) {
-      await fs.promises.mkdir(this.api.user.persistPath(), { recursive: true });
-    }
-    await fs.promises.writeFile(file, JSON.stringify(devices, null, 2));
+    await this.saveCompleteInventory();
+    if (this.stopped) return;
 
-    for (const device of devices) {
-      this.addAccessory(device);
-    }
-
+    const manager = this.deviceManager;
     const Events = TuyaHADeviceManager.Events;
-    this.deviceManager.on(Events.DEVICE_ADD, (device) => this.addAccessory(device));
-    this.deviceManager.on(Events.DEVICE_INFO_UPDATE, this.updateAccessoryInfo.bind(this));
-    this.deviceManager.on(Events.DEVICE_STATUS_UPDATE, this.updateAccessoryStatus.bind(this));
-    this.deviceManager.on(Events.DEVICE_DELETE, this.removeAccessory.bind(this));
+    manager.on(Events.DEVICE_ADD, (device) => this.addAccessory(device));
+    manager.on(Events.DEVICE_INFO_UPDATE, this.updateAccessoryInfo.bind(this));
+    manager.on(Events.DEVICE_STATUS_UPDATE, this.updateAccessoryStatus.bind(this));
+    manager.on(Events.DEVICE_DELETE, this.removeAccessory.bind(this));
 
-    for (const cachedAccessory of this.cachedAccessories) {
+    // All homes, device lists and scene lists are known before we touch HAP.
+    // The MQTT client owns its own reconnect loop after startup.
+    this.log.info("[Tuya QR] Starting MQTT connection.");
+    await manager.startMQ(manager.ownerIDs);
+    this.catalogReady = true;
+    if (!this.stopped) this.restoreAccessories();
+  }
+
+  restoreAccessories() {
+    const manager = this.deviceManager;
+    const pending = manager.missingSchemas;
+    const bound = new Set(this.accessoryHandlers.map(handler => handler.accessory.context.deviceID));
+    for (const device of manager.devices) {
+      if (pending.has(device.id) || bound.has(device.id)) continue;
+      // Do not migrate a cached HomeKit identity on an incomplete snapshot.
+      if (pending.size) {
+        const uuid = this.getHomeKitUUID(device);
+        const cached = this.findCachedAccessoryForDevice(device, uuid);
+        if (cached && cached.UUID !== uuid) continue;
+      }
+      this.addAccessory(device);
+      bound.add(device.id);
+    }
+
+    if (pending.size) throw new Error(`Waiting for ${pending.size} device specification(s).`);
+    // Only a complete inventory can prove that a cached accessory is gone.
+    for (const cachedAccessory of [...this.cachedAccessories]) {
       this.log.warn("Removing unused accessory from cache:", cachedAccessory.displayName);
       this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [cachedAccessory]);
+      this.cachedAccessories.splice(this.cachedAccessories.indexOf(cachedAccessory), 1);
     }
-    this.cachedAccessories = [];
   }
 
   async initQrCloudProject() {
@@ -591,9 +677,7 @@ class TuyaPlatform {
 
     const authData = await this.readAuthData(userCode);
     if (!authData) {
-      this.log.error("[Tuya QR] No saved QR authentication found for this User Code.");
-      this.log.error("[Tuya QR] Open Homebridge UI → Plugins → Tuya without developer account for Homebridge → Settings → Generate QR Code, scan it, save, then restart Homebridge.");
-      return undefined;
+      throw new Error('No saved QR authentication found. Scan a new QR code and save it in the plugin settings.');
     }
 
     const api = new TuyaHACloudAPI(userCode, authData.terminalId, authData.endpoint, authData.tokenInfo, this.log, apiDebugMode, async (tokenInfo) => {
@@ -609,14 +693,12 @@ class TuyaPlatform {
 
     this.log.info("[Tuya QR] Fetching home list.");
     const res = await deviceManager.getHomeList();
-    if (res.success === false) {
-      this.log.error(`[Tuya QR] Fetching home list failed (code=${tuyaResponseCode(res) ?? 'unknown'}).`);
-      this.log.error("[Tuya QR] Token refresh was attempted automatically. If this continues, clear authentication in the plugin settings and scan again.");
-      return undefined;
+    if (res?.success !== true || !Array.isArray(res.result)) {
+      throw new Error(`Tuya home list unavailable (code=${tuyaResponseCode(res) ?? 'unknown'}).`);
     }
 
     const homeIDList = [];
-    for (const { home_id, name } of (res.result || [])) {
+    for (const { home_id, name } of res.result) {
       const homeID = String(home_id);
       this.log.info(`[Tuya QR] Got home_id=${homeID}, name=${name}`);
       if (this.options.homeWhitelist && Array.isArray(this.options.homeWhitelist) && this.options.homeWhitelist.length > 0) {
@@ -633,6 +715,7 @@ class TuyaPlatform {
     }
 
     if (homeIDList.length === 0) {
+      if (this.cachedAccessories.length) throw new Error('No matching Tuya homes. Check the home allowlist and QR account.');
       this.log.warn("[Tuya QR] Home list is empty.");
     }
 
@@ -657,9 +740,6 @@ class TuyaPlatform {
     });
 
     this.deviceManager = deviceManager;
-    this.log.info("[Tuya QR] Starting MQTT connection.");
-    await deviceManager.startMQ(homeIDList);
-
     return devices;
   }
 
@@ -980,8 +1060,12 @@ class TuyaPlatform {
         existingAccessory.context.deviceID = device.id;
         this.api.updatePlatformAccessories([existingAccessory]);
       }
-      const handler = AccessoryFactory.createAccessory(this, existingAccessory, device);
-      this.accessoryHandlers.push(handler);
+      try {
+        this.accessoryHandlers.push(AccessoryFactory.createAccessory(this, existingAccessory, device));
+      } catch (error) {
+        this.guardCachedAccessory(existingAccessory);
+        throw error;
+      }
       const index = this.cachedAccessories.indexOf(existingAccessory);
       if (index >= 0) {
         this.cachedAccessories.splice(index, 1);

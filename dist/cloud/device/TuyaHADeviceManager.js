@@ -49,6 +49,21 @@ var Events;
     Events["DEVICE_STATUS_UPDATE"] = "DEVICE_STATUS_UPDATE";
     Events["DEVICE_DELETE"] = "DEVICE_DELETE";
 })(Events || (Events = {}));
+// Empty lists are valid, but an error or missing result is never evidence
+// that the user removed a device. Reject before publishing any partial list.
+function requireList(response, kind) {
+    if (response?.success !== true || !Array.isArray(response.result)) {
+        const code = tuyaResponseCode(response) ?? 'unknown';
+        throw new Error(`Tuya ${kind} list unavailable (code=${code}).`);
+    }
+    return response.result;
+}
+function requireId(id, kind) {
+    if ((typeof id !== 'string' && !Number.isSafeInteger(id)) || !String(id).trim()) {
+        throw new Error(`Invalid entry in Tuya ${kind} list.`);
+    }
+    return String(id).trim();
+}
 class TuyaHADeviceManager extends events_1.default {
     static { this.Events = Events; }
     constructor(api, debug = false) {
@@ -57,6 +72,7 @@ class TuyaHADeviceManager extends events_1.default {
         this.debug = debug;
         this.ownerIDs = [];
         this.devices = [];
+        this.missingSchemas = new Set();
         const baseLog = this.api.log.log || this.api.log;
         this.log = new Logger_1.PrefixLogger(baseLog, TuyaHADeviceManager.name, debug);
     }
@@ -79,13 +95,11 @@ class TuyaHADeviceManager extends events_1.default {
     }
     async getHomeList() {
         const res = await this.api.get('/v1.0/m/life/users/homes');
-        if (res.success && Array.isArray(res.result)) {
-            res.result = res.result.map(home => ({
-                home_id: home.ownerId || home.home_id || home.id,
-                name: home.name,
-            }));
-        }
-        return res;
+        const result = requireList(res, 'home').map(home => ({
+            home_id: requireId(home?.ownerId ?? home?.home_id ?? home?.id, 'home'),
+            name: home.name,
+        }));
+        return { ...res, result };
     }
     async getHomeDeviceList(homeID) {
         return this.api.get('/v1.0/m/life/ha/home/devices', { homeId: homeID });
@@ -94,13 +108,9 @@ class TuyaHADeviceManager extends events_1.default {
         const devices = [];
         for (const homeID of homeIDList) {
             const res = await this.getHomeDeviceList(String(homeID));
-            if (!res.success) {
-                this.log.warn('Fetching HA QR device list failed for homeId=%s (code=%s).', homeID, tuyaResponseCode(res) ?? 'unknown');
-                continue;
-            }
-            const rawDevices = Array.isArray(res.result) ? res.result : [];
-            for (const rawDevice of rawDevices) {
-                const device = await this.convertHADevice(rawDevice, String(homeID));
+            for (const rawDevice of requireList(res, 'device')) {
+                const id = requireId(rawDevice?.id || rawDevice?.devId || rawDevice?.device_id, 'device');
+                const device = await this.convertHADevice({ ...rawDevice, id }, String(homeID));
                 devices.push(device);
             }
         }
@@ -158,13 +168,31 @@ class TuyaHADeviceManager extends events_1.default {
         device.schema = await this.getDeviceSchema(device.id);
         return device;
     }
+    async retryMissingSchemas() {
+        for (const id of [...this.missingSchemas]) {
+            const device = this.getDevice(id);
+            if (!device) {
+                this.missingSchemas.delete(id);
+                continue;
+            }
+            device.schema = await this.getDeviceSchema(id);
+        }
+    }
     async getDeviceSchema(deviceID) {
-        const res = await this.api.get(`/v1.1/m/life/${deviceID}/specifications`);
-        if (!res.success) {
+        let res;
+        try {
+            res = await this.api.get(`/v1.1/m/life/${deviceID}/specifications`);
+        }
+        catch {
+            // Treat a transport error like a refused specification request.
+        }
+        if (res?.success !== true || !res.result || typeof res.result !== 'object' || Array.isArray(res.result)) {
+            this.missingSchemas.add(deviceID);
             this.log.warn('Get HA QR device specification failed for devId=%s (code=%s).', deviceID, tuyaResponseCode(res) ?? 'unknown');
             return [];
         }
-        const result = res.result || {};
+        this.missingSchemas.delete(deviceID);
+        const result = res.result;
         const status = Array.isArray(result.status) ? result.status : [];
         const functions = Array.isArray(result.functions) ? result.functions : [];
         const schemas = new Map();
@@ -222,40 +250,44 @@ class TuyaHADeviceManager extends events_1.default {
         const deviceName = device?.name || deviceID;
         const commandStr = commands.map(c => `${c.code}=${c.value}`).join(', ');
         this.log.info(`[${deviceName}] Sending command (Tuya HA QR cloud): ${commandStr}`);
+        const before = new Map(device?.status.map(status => [status.code, status]));
         const res = await this.api.post(`/v1.1/m/thing/${deviceID}/commands`, null, { commands });
-        if (!res.success) {
+        // The QR command endpoint returns a boolean result. The request
+        // envelope can be successful even when the command itself failed.
+        if (res?.success !== true || res.result !== true) {
             this.log.warn('Send HA QR command failed for devId=%s (code=%s).', deviceID, tuyaResponseCode(res) ?? 'unknown');
             return false;
         }
         const target = this.getDevice(deviceID);
-        if (target) {
-            for (const command of commands) {
-                const current = target.status.find(status => status.code === command.code);
-                if (current) {
-                    current.value = command.value;
-                }
-                else {
-                    target.status.push({ ...command });
-                }
-            }
-            this.emit(Events.DEVICE_STATUS_UPDATE, target, commands);
+        if (target !== device || target?.online === false) return false;
+        if (!target) return true;
+        // Preserve live reports received during the POST, even repeated
+        // values. A conflicting report makes the entire batch uncertain.
+        const applied = [];
+        for (const command of commands) {
+            const current = target.status.find(item => item.code === command.code);
+            if (current === before.get(command.code)) applied.push(command);
+            else if (current?.value !== command.value) return false;
         }
-        return res.result;
+        for (const command of applied) {
+            const index = target.status.findIndex(item => item.code === command.code);
+            if (index >= 0) target.status[index] = { ...target.status[index], value: command.value };
+            else target.status.push({ ...command });
+        }
+        if (applied.length) this.emit(Events.DEVICE_STATUS_UPDATE, target, applied);
+        return true;
     }
     async getSceneList(homeID) {
         const res = await this.api.get('/v1.0/m/scene/ha/home/scenes', { homeId: homeID });
-        if (!res.success) {
-            this.log.warn('Get HA QR scene list failed for homeId=%s (code=%s).', homeID, tuyaResponseCode(res) ?? 'unknown');
-            return [];
-        }
         const scenes = [];
-        for (const scene of (Array.isArray(res.result) ? res.result : [])) {
+        for (const scene of requireList(res, 'scene')) {
+            const id = requireId(scene?.scene_id || scene?.sceneId, 'scene');
             if (scene.enabled === false) {
                 continue;
             }
             scenes.push(new TuyaDevice_1.default({
-                id: scene.scene_id || scene.sceneId,
-                uuid: scene.scene_id || scene.sceneId,
+                id,
+                uuid: id,
                 name: scene.name,
                 owner_id: String(homeID),
                 product_id: 'scene',
@@ -291,7 +323,9 @@ class TuyaHADeviceManager extends events_1.default {
                 this.onDeviceReport(data.devId, data.status || []);
             }
             else if (protocol === 20 && data.bizData?.devId) {
-                this.onDeviceOther(data.bizData.devId, data.bizCode, data);
+                this.onDeviceOther(data.bizData.devId, data.bizCode, data).catch(() => {
+                    this.log.warn('Tuya HA MQTT device update failed.');
+                });
             }
         }
         catch {
@@ -366,13 +400,11 @@ class TuyaHADeviceManager extends events_1.default {
         }
         const updated = [];
         for (const item of this.normalizeReportedStatus(device, status)) {
-            const current = device.status.find(s => s.code === item.code);
-            if (current) {
-                current.value = item.value;
-            }
-            else {
-                device.status.push({ code: item.code, value: item.value });
-            }
+            // New object identity distinguishes live reports from the
+            // snapshot taken by a pending command, including repeated values.
+            const index = device.status.findIndex(s => s.code === item.code);
+            if (index >= 0) device.status[index] = { ...device.status[index], value: item.value };
+            else device.status.push({ code: item.code, value: item.value });
             updated.push({ code: item.code, value: item.value });
         }
         if (updated.length > 0) {

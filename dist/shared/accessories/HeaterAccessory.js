@@ -64,9 +64,10 @@ class HeaterAccessory extends BaseAccessory_1.default {
         });
     }
     configureTargetState() {
-        const { AUTO, HEAT, COOL } = this.Characteristic.TargetHeaterCoolerState;
+        const { HEAT } = this.Characteristic.TargetHeaterCoolerState;
         const validValues = [HEAT];
         this.mainService().getCharacteristic(this.Characteristic.TargetHeaterCoolerState)
+            .updateValue(HEAT)
             .onGet(() => {
             // Since setting the mode to AUTO prevents temperature adjustments in the iPhone Home app, the default mode will be set to HEAT.
             return HEAT;

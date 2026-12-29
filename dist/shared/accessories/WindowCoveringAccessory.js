@@ -490,10 +490,9 @@ class WindowCoveringAccessory extends BaseAccessory_1.default {
         return currentPosition;
     }
     async stopAtCurrentPosition(i, controlSchema, targetSchema, reason = 'tap') {
-        this.clearExternalMovementTimer(i);
-        this.clearHomeKitMovementTimer(i);
-        const currentPosition = this.setLocalStoppedAtCurrentPosition(i);
-        this.clearExternalMovementTarget(i);
+        const options = this.getWindowCoveringOptions(i);
+        const currentPosition = this.normalizeHomeKitEndpointPosition(
+            options.estimatePositionOnStop === false ? this.getCurrentHomeKitPosition(i) : this.getEstimatedHomeKitPosition(i), i);
         const commands = [];
         if (controlSchema) {
             commands.push({ code: controlSchema.code, value: this.getStopCommandForControlSchema(controlSchema) });
@@ -504,6 +503,9 @@ class WindowCoveringAccessory extends BaseAccessory_1.default {
         if (commands.length) {
             await this.sendCommands(commands, false);
         }
+        this.clearExternalMovementTimer(i);
+        this.clearHomeKitMovementTimer(i);
+        this.clearExternalMovementTarget(i);
         this.setLocalStoppedAtCurrentPosition(i, currentPosition);
         const stoppedDirection = this.lastStoppedDirections?.get(i);
         if (reason === 'tap-to-stop' && this.getWindowCoveringOptions(i).doubleClickToClose !== false && (stoppedDirection === 1 || stoppedDirection === -1)) {
@@ -686,15 +688,15 @@ class WindowCoveringAccessory extends BaseAccessory_1.default {
             else if (!reversedByDoubleTap) {
                 this.clearPartialResumeTapWindow(i);
             }
+            this.markHomeKitCommandEchoWindow(i);
+            await this.sendCommands([{ code: schema.code, value: this.homeKitPositionToRaw(targetPosition, i) }], true);
             this.clearStoppedHold(i);
             this.targetPosition[i] = targetPosition;
             this.markMovementStart(i, currentPosition, targetPosition);
             service.updateCharacteristic(this.Characteristic.PositionState, this.getPositionStateValue(i));
-            this.markHomeKitCommandEchoWindow(i);
             this.clearExternalMovementTarget(i);
             this.clearExternalMovementTimer(i);
             this.clearHomeKitMovementTimer(i);
-            await this.sendCommands([{ code: schema.code, value: this.homeKitPositionToRaw(targetPosition, i) }], true);
             this.scheduleHomeKitMovementSettle(i, targetPosition, 'homekit percent target');
         });
     }
@@ -761,16 +763,16 @@ class WindowCoveringAccessory extends BaseAccessory_1.default {
             else if (!reversedByDoubleTap) {
                 this.clearPartialResumeTapWindow(i);
             }
+            this.markHomeKitCommandEchoWindow(i);
+            const control = this.getControlCommand(targetPosition, i, isOldSchema);
+            await this.sendCommands([{ code: schema.code, value: control }], true);
             this.clearStoppedHold(i);
             this.targetPosition[i] = targetPosition;
             this.markMovementStart(i, currentPosition, targetPosition);
             service.updateCharacteristic(this.Characteristic.PositionState, this.getPositionStateValue(i));
-            this.markHomeKitCommandEchoWindow(i);
             this.clearExternalMovementTarget(i);
             this.clearExternalMovementTimer(i);
             this.clearHomeKitMovementTimer(i);
-            const control = this.getControlCommand(targetPosition, i, isOldSchema);
-            await this.sendCommands([{ code: schema.code, value: control }], true);
             this.scheduleHomeKitMovementSettle(i, targetPosition, 'homekit control target');
         })
             .setProps({

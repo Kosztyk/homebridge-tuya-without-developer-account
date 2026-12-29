@@ -70,8 +70,8 @@ function getLightType(accessory, on, bright, temp, color, mode) {
     }
     return lightType;
 }
-function getColorValue(accessory, schema) {
-    const status = accessory.getStatus(schema.code);
+function getColorValue(accessory, schema, writing = false) {
+    const status = (writing && accessory.pendingWrites?.get(schema.code)) || accessory.getStatus(schema.code);
     if (!status || !status.value || status.value === '' || status.value === '{}') {
         return { h: 0, s: 0, v: 0 };
     }
@@ -141,7 +141,7 @@ function configureBrightness(accessory, service, lightType, brightSchema, colorS
         if (inColorMode(accessory, lightType, modeSchema) && colorSchema) {
             // Color mode, set brightness to `color_data.v`
             const { min, max } = getColorChannelRange(colorSchema, 'v');
-            const colorValue = getColorValue(accessory, colorSchema);
+            const colorValue = getColorValue(accessory, colorSchema, true);
             colorValue.v = Math.round(value * max / 100);
             colorValue.v = (0, util_1.limit)(colorValue.v, min, max);
             await accessory.sendCommands([{ code: colorSchema.code, value: JSON.stringify(colorValue) }], true);
@@ -221,7 +221,7 @@ function configureHue(accessory, service, lightType, colorSchema, modeSchema, op
     })
         .onSet(async (value) => {
         accessory.log.debug(`Characteristic.Hue set to: ${value}`);
-        const colorValue = getColorValue(accessory, colorSchema);
+        const colorValue = getColorValue(accessory, colorSchema, true);
         colorValue.h = Math.round(value * max / 360);
         colorValue.h = (0, util_1.limit)(colorValue.h, min, max);
         const commands = [{
@@ -246,7 +246,7 @@ function configureSaturation(accessory, service, lightType, colorSchema, modeSch
     })
         .onSet(async (value) => {
         accessory.log.debug(`Characteristic.Saturation set to: ${value}`);
-        const colorValue = getColorValue(accessory, colorSchema);
+        const colorValue = getColorValue(accessory, colorSchema, true);
         colorValue.s = Math.round(value * max / 100);
         colorValue.s = (0, util_1.limit)(colorValue.s, min, max);
         const commands = [{

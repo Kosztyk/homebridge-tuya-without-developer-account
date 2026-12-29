@@ -17,15 +17,16 @@ class SceneAccessory extends BaseAccessory_1.default {
                 return;
             }
             const deviceManager = this.platform.deviceManager;
-            const res = await deviceManager.executeScene(this.device.owner_id, this.device.id);
+            const scene = this.device;
+            if (!scene || !deviceManager) throw this.commandFailed();
+            const res = await deviceManager.executeScene(scene.owner_id, scene.id).catch(() => undefined);
+            if (res?.success !== true || res.result === false) {
+                this.log.warn('ExecuteScene failed for homeId=%s (code=%s).', scene.owner_id, tuyaResponseCode(res) ?? 'unknown');
+                throw this.commandFailed();
+            }
             setTimeout(() => {
                 service.getCharacteristic(this.Characteristic.On).updateValue(false);
             }, 150);
-            if (res.success === false) {
-                this.log.warn('ExecuteScene failed for homeId=%s (code=%s).', this.device.owner_id, tuyaResponseCode(res) ?? 'unknown');
-                const { HapStatusError, HAPStatus } = this.platform.api.hap;
-                throw new HapStatusError(-70402 /* HAPStatus.SERVICE_COMMUNICATION_FAILURE */);
-            }
         });
     }
 }

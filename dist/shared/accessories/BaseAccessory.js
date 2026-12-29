@@ -61,38 +61,8 @@ class BaseAccessory {
         this.Characteristic = this.platform.api.hap.Characteristic;
         this.initialized = false;
         this.sendQueue = new Map();
-        this.debounceSendCommands = (0, util_2.debounce)(async () => {
-            const commands = [...this.sendQueue.values()];
-            if (commands.length === 0) {
-                return;
-            }
-            if (!this.device || !this.deviceManager) {
-                this.log.warn('Device manager or device not available, cannot send commands.');
-                this.sendQueue.clear();
-                return;
-            }
-            try {
-                await this.deviceManager.sendCommands(this.device.id, commands);
-            }
-            catch (error) {
-                if (this.platform.deviceManager && this.deviceManager === this.platform.localDeviceManager) {
-                    const deviceName = this.device?.name || this.device?.id || 'Unknown Device';
-                    this.log.warn(`[${deviceName}] Local debounced send failed, falling back to cloud: ${error instanceof Error ? error.message : error}`);
-                    try {
-                        await this.platform.deviceManager.sendCommands(this.device.id, commands);
-                    }
-                    catch (cloudError) {
-                        this.log.warn(`[${deviceName}] Cloud fallback failed: ${cloudError instanceof Error ? cloudError.message : cloudError}`);
-                    }
-                }
-                else {
-                    this.log.warn(`Debounced send failed: ${error instanceof Error ? error.message : error}`);
-                }
-            }
-            finally {
-                this.sendQueue.clear();
-            }
-        }, 100);
+        this.sendTail = Promise.resolve();
+        this.pendingWrites = new Map();
         this.addAccessoryInfoService();
         this.addBatteryService();
     }
@@ -227,9 +197,11 @@ class BaseAccessory {
                         newValue = await getHandler();
                     }
                     catch (error) {
-                        // TODO: why `characteristic.updateValue(HapStatusError)` not working?
-                        // newValue = error as Error;
-                        continue;
+                        const { HapStatusError } = this.platform.api.hap;
+                        if (!(HapStatusError && error instanceof HapStatusError)) {
+                            continue;
+                        }
+                        newValue = error;
                     }
                 }
                 if (characteristic.value !== newValue && !(newValue instanceof Error)) {
@@ -266,47 +238,96 @@ class BaseAccessory {
         }
         return this.device.status.find(status => status.code === code);
     }
-    async sendCommands(commands, debounce = false) {
-        if (commands.length === 0) {
-            return;
+    commandFailed() {
+        const { HapStatusError } = this.platform.api.hap;
+        return new HapStatusError(-70402 /* HAPStatus.SERVICE_COMMUNICATION_FAILURE */);
+    }
+    async dispatchCommands(commands, queuedAt) {
+        const device = this.device;
+        const manager = this.deviceManager;
+        // Leave the transport time to finish within HomeKit's write window.
+        if (!device || !manager || device.online === false || Date.now() - queuedAt > 2000) {
+            throw this.commandFailed();
         }
-        if (!this.device || !this.deviceManager) {
-            this.log.warn('Device manager or device not available, cannot send commands.');
-            return;
-        }
-        commands = commands.filter((status) => status.code && status.value !== undefined);
-        if (this.device.online === false) {
-            this.log.warn('Device is offline, skip send command.');
-            this.updateAllValues();
-            const { HapStatusError, HAPStatus } = this.platform.api.hap;
-            throw new HapStatusError(-70402 /* HAPStatus.SERVICE_COMMUNICATION_FAILURE */);
-            return;
-        }
-        // Update cache immediately
-        for (const newStatus of commands) {
-            const oldStatus = this.device.status.find(_status => _status.code === newStatus.code);
-            if (oldStatus) {
-                oldStatus.value = newStatus.value;
+        // Some managers only return an acknowledgement. Do not simulate a
+        // successful write until then, or overwrite a newer status report.
+        const before = commands.map(({ code }) => {
+            const status = device.status.find(item => item.code === code);
+            return { status, value: status?.value };
+        });
+        const send = async (target) => {
+            const accepted = await target.sendCommands(device.id, commands);
+            if (!accepted) {
+                throw this.commandFailed();
             }
+        };
+        try {
+            await send(manager);
         }
-        if (debounce === false) {
+        catch {
+            const cloud = this.platform.deviceManager;
+            if (!cloud || manager !== this.platform.localDeviceManager || manager === cloud ||
+                device.online === false || Date.now() - queuedAt > 2000) {
+                throw this.commandFailed();
+            }
+            this.log.warn('Local command failed. Trying the cloud connection.');
             try {
-                return await this.deviceManager.sendCommands(this.device.id, commands);
+                await send(cloud);
             }
-            catch (error) {
-                if (this.platform.deviceManager && this.deviceManager === this.platform.localDeviceManager) {
-                    const deviceName = this.device?.name || this.device?.id || 'Unknown Device';
-                    this.log.warn(`[${deviceName}] Local send failed, falling back to cloud: ${error instanceof Error ? error.message : error}`);
-                    return await this.platform.deviceManager.sendCommands(this.device.id, commands);
-                }
-                throw error;
+            catch {
+                throw this.commandFailed();
             }
         }
-        for (const newStatus of commands) {
-            // Update send queue
-            this.sendQueue.set(newStatus.code, newStatus);
+        if (this.device !== device || device.online === false) {
+            throw this.commandFailed();
         }
-        this.debounceSendCommands();
+        commands.forEach(({ code, value }, i) => {
+            const status = before[i].status;
+            if (status && status.value === before[i].value && device.status.includes(status)) {
+                status.value = value;
+            }
+        });
+    }
+    enqueueCommands(commands, queuedAt) {
+        // Preserve order across immediate and debounced batches. A rejected
+        // batch fails its callers without blocking subsequent commands.
+        const operation = this.sendTail.then(() => this.dispatchCommands(commands, queuedAt));
+        this.sendTail = operation.catch(() => {});
+        return operation;
+    }
+    flushCommands() {
+        const batch = this.pendingBatch;
+        if (!batch) return;
+        clearTimeout(batch.timer);
+        const commands = [...this.sendQueue.values()];
+        // Detach before the first await so later writes get a separate batch.
+        this.sendQueue.clear();
+        this.pendingBatch = undefined;
+        batch.resolve(this.enqueueCommands(commands, batch.queuedAt));
+    }
+    async sendCommands(commands, debounce = false) {
+        if (commands.length === 0) return;
+        if (!this.device || !this.deviceManager || this.device.online === false ||
+            commands.some(command => !command.code || command.value === undefined)) {
+            throw this.commandFailed();
+        }
+        if (!debounce) {
+            this.flushCommands();
+            return this.enqueueCommands(commands, Date.now());
+        }
+        for (const command of commands) this.sendQueue.set(command.code, command);
+        if (!this.pendingBatch) {
+            const batch = { queuedAt: Date.now() };
+            // Every caller waits for the same transport result, including
+            // writes coalesced into a later value for the same datapoint.
+            batch.promise = new Promise(resolve => { batch.resolve = resolve; });
+            this.pendingBatch = batch;
+        }
+        const batch = this.pendingBatch;
+        clearTimeout(batch.timer);
+        const delay = Math.min(100, Math.max(0, 300 - (Date.now() - batch.queuedAt)));
+        batch.timer = setTimeout(() => this.flushCommands(), delay);
+        return batch.promise;
     }
     checkRequirements() {
         if (!this.device) {
@@ -336,10 +357,10 @@ class BaseAccessory {
         //
     }
     async onDeviceInfoUpdate(info) {
-        this.updateAllValues();
+        await this.updateAllValues();
     }
     async onDeviceStatusUpdate(status) {
-        this.updateAllValues();
+        await this.updateAllValues();
     }
 }
 // Overriding getSchema, getStatus, sendCommands
@@ -446,7 +467,17 @@ class OverridedBaseAccessory extends BaseAccessory {
             }
             return mapped;
         });
-        await super.sendCommands(converted, debounce);
+        // Linked writes (e.g. hue + saturation) can build on a pending value.
+        // HomeKit reads still use only the last accepted device status.
+        for (const command of commands) this.pendingWrites.set(command.code, command);
+        try {
+            await super.sendCommands(converted, debounce);
+        }
+        finally {
+            for (const command of commands) {
+                if (this.pendingWrites.get(command.code) === command) this.pendingWrites.delete(command.code);
+            }
+        }
     }
 }
 exports.default = OverridedBaseAccessory;

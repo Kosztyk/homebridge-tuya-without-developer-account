@@ -1,6 +1,18 @@
-# Homebridge certification · v1.1.7
+# Homebridge certification request · v1.1.8
 
-The existing [certification request #1290](https://github.com/homebridge/plugins/issues/1290) tracks the Homebridge team's decision. The changes below address the automated report on 1.1.6.
+The [manual review of 1.1.7](https://github.com/homebridge/plugins/issues/1290#issuecomment-8180132222) identified five issues. The Homebridge team tracks certification in [request #1290](https://github.com/homebridge/plugins/issues/1290).
+
+Run `npm ci` in the source checkout, then `npm test` for the full suite or `node --test` followed by a test path below. The tests simulate Tuya responses and broker events. They do not operate physical devices.
+
+| Review finding | Behaviour in 1.1.8 | Regression test |
+| --- | --- | --- |
+| Incomplete discovery removes cached devices | Failed or malformed home, device and scene lists abort cleanup. Missing device specifications delay cleanup. A complete inventory can remove obsolete devices. | `test/discovery-recovery.test.js` |
+| Startup outage leaves devices without handlers | Cached reads and writes fail with HomeKit communication errors until binding. A single retry timer backs off from 10 seconds to five minutes. | `test/discovery-recovery.test.js` |
+| MQTT renewal can stop live updates | Keep the active connection during renewal, retry failed connections and cancel pending work on shutdown. | `test/mqtt-recovery.test.js` |
+| Failed writes leave an incorrect state | Wait for a positive Tuya acknowledgement, preserve concurrent device reports and propagate failures to HomeKit, including grouped commands. | `test/command-failures.test.js` |
+| Missing lock command API | Migrate the unusable lock control to read-only contacts for motor state and door position. Treat event-only data as unknown. | `test/lock-read-only.test.js` |
+
+## Changes in 1.1.7 following the automated report on 1.1.6
 
 | Finding | Change | Reproduction |
 | --- | --- | --- |

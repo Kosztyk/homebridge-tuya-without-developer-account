@@ -21,6 +21,7 @@ const mockImports = {
 };
 vm.runInNewContext(platformCode, {
   exports: moduleUnderTest.exports,
+  setTimeout, clearTimeout,
   require(name) {
     assert.ok(Object.prototype.hasOwnProperty.call(mockImports, name), `unexpected import: ${name}`);
     return mockImports[name];

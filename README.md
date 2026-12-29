@@ -1,6 +1,25 @@
-## v1.1.7 – Node.js 26 and Homebridge certification fixes
+## v1.1.8 – Recovery after outages and accurate command status
 
-Version 1.1.7 adds Node.js 26 support and fixes the findings from [Homebridge request #1290](https://github.com/homebridge/plugins/issues/1290). Most users can update and restart Homebridge without changing settings. QR sign-in, device identities, local IR hub support and the privacy fixes for [#20](https://github.com/Kosztyk/homebridge-tuya-without-developer-account/issues/20) and [#22](https://github.com/Kosztyk/homebridge-tuya-without-developer-account/issues/22) are retained.
+Update and restart Homebridge. If your QR sign-in is still valid, you can keep your existing settings. The changes address the [manual review of 1.1.7](https://github.com/homebridge/plugins/issues/1290#issuecomment-8180132222).
+
+- **Startup and discovery.** When Tuya fails to return a home, device or scene list, the plugin keeps cached accessories. It retries after 10 seconds, then doubles the delay up to five minutes. Until their handlers are ready, cached accessories return **No Response** for device reads and commands. A successful discovery can still remove devices that are genuinely gone.
+- **Sensor updates.** The plugin keeps the working MQTT connection during credential renewal. After a failed renewal or disconnect, it retries automatically, starting at five seconds and backing off to five minutes. Events during an outage can still be missed.
+- **Commands.** Standard QR device commands update local status only after Tuya accepts them. A refused command or timeout returns **No Response**. A timeout can mean the reply was lost even if the device acted. Check the device before repeating a command, especially for alarms, heaters and feeders. Cloud acceptance alone cannot verify the physical result.
+
+### Smart locks are read-only
+
+The QR connection does not provide lock or unlock commands. Use the Tuya Smart or Smart Life app to operate the lock. HomeKit shows read-only contact sensors when the lock provides the corresponding data.
+
+| HomeKit sensor | Reading |
+| --- | --- |
+| Lock Status | The reported motor state (`lock_motor_state`). Open means `true` and Closed means `false`. |
+| Door Position | The physical door position (`closed_opened`). A closed door can still be unlocked. |
+
+Offline, missing or unrecognised readings return **No Response**. An opening event alone cannot establish the current lock state. The upgrade keeps the accessory identity and replaces the old lock control with sensors. **Review and recreate any Apple Home automations that used the old lock service.**
+
+### Upgrading from 1.1.6 or earlier
+
+Version 1.1.7 added Node.js 26 support. The privacy fixes for [#20](https://github.com/Kosztyk/homebridge-tuya-without-developer-account/issues/20) and [#22](https://github.com/Kosztyk/homebridge-tuya-without-developer-account/issues/22) are retained.
 
 **If you use custom conversions**, review your [device override expressions](#device-override-expressions) before updating. Arbitrary JavaScript can no longer run, even with the legacy opt-in enabled.
 
@@ -54,7 +73,7 @@ For motors that do not report live `percent_state` while moving, use `windowCove
 
 **Independent community plugin.** TUYA artwork is attributed in [BRANDING.md](BRANDING.md); this project is not endorsed by Tuya or Homebridge.
 
-Current version: **1.1.7**
+Current version: **1.1.8**
 
 ### Security update (issue #22): bounded, plugin-only settings backups
 

@@ -57,18 +57,12 @@ function configureSecuritySystemTargetState(accessory, service, masterModeSchema
     })
         .onSet(async (value) => {
         const sosState = accessory.getStatus(sosStateSchema.code)?.value;
-        // If we received a request to disarm the alarm, we make sure sos_state is set to false
+        const commands = [{ code: masterModeSchema.code, value: tuyaHomebridgeMap.get(value) }];
         if (sosState && value === accessory.Characteristic.SecuritySystemTargetState.DISARM) {
-            await accessory.sendCommands([{
-                    code: sosStateSchema.code,
-                    value: false,
-                }], true);
+            commands.push({ code: sosStateSchema.code, value: false });
         }
+        await accessory.sendCommands(commands);
         accessory.isNightArm = value === accessory.Characteristic.SecuritySystemTargetState.NIGHT_ARM;
-        await accessory.sendCommands([{
-                code: masterModeSchema.code,
-                value: tuyaHomebridgeMap.get(value),
-            }], true);
     });
 }
 //# sourceMappingURL=SecuritySystemState.js.map
