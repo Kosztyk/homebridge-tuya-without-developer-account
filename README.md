@@ -1,3 +1,5 @@
+[![certified-by-homebridge](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/homebridge/plugins/latest/assets/badges/homebridge-tuya-without-developer-account.json&style=flat&logo=homebridge&logoColor=white&label=)](https://github.com/homebridge/plugins/wiki/Certified-by-Homebridge)
+
 ## v1.1.10 – Missing sensor readings and alarm modes
 
 Apple Home shows **No Response** when a water, gas or methane detector is offline or its reading is missing or unrecognised. For a combined detector, any confirmed alarm takes priority. All readable channels must report a clear state before HomeKit shows **No Leak**.
