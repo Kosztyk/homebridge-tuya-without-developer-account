@@ -1,3 +1,19 @@
+## v1.1.9 – Rename devices without replacing accessories
+
+The plugin now updates names on existing accessories. New UUIDs use only the Tuya device ID. If an earlier release assigned a different UUID, the plugin finds the cached accessory by its Tuya ID and keeps that UUID and its services. Saving channel names no longer changes the identity of other devices.
+
+**Before you upgrade**, keep your Homebridge accessory cache. You can leave the old name re-import setting in your configuration. The plugin ignores it. The update cannot restore rooms or automations that were already lost.
+
+**Separately paired accessories.** If you used `unbridged: true` together with the old name re-import setting, you may need to pair that accessory once after the upgrade. Homebridge does not provide the bridged accessory cache for these devices. Record their room and automation assignments first. Future renames keep the same UUID.
+
+### Change a channel name
+
+1. In **HomeKit Names**, click **Load Detected Devices** and choose the switch or outlet.
+2. Edit the channels you want to rename. Blank fields leave other channels unchanged.
+3. Click **Add / Update Channel Names** and restart Homebridge. Use **Remove Channel Name Overrides** to clear the selected device’s overrides.
+
+If Apple Home keeps a locally assigned name, edit that name in Apple Home. Leave the accessory paired.
+
 ## v1.1.8 – Recovery after outages and accurate command status
 
 Update and restart Homebridge. If your QR sign-in is still valid, you can keep your existing settings. The changes address the [manual review of 1.1.7](https://github.com/homebridge/plugins/issues/1290#issuecomment-8180132222).
@@ -41,7 +57,7 @@ Special override sections are now strictly separated by device type. Pet Feeder 
 
 Pet Feeder presentation can be set to a Feed Now switch or Valve-style control. Apple Home does not include a native Pet Feeder service, so the plugin cannot make Apple Home render a true pet-feeder tile.
 
-For multi-channel switch names, click **Load Detected Devices**, select the switch/outlet, fill every channel name, save, restart, and change **HomeKit name re-import token** once if Apple Home still shows stale names.
+For multi-channel switches and outlets, see [Change a channel name](#change-a-channel-name).
 
 
 ## Homebridge names are authoritative
@@ -73,7 +89,7 @@ For motors that do not report live `percent_state` while moving, use `windowCove
 
 **Independent community plugin.** TUYA artwork is attributed in [BRANDING.md](BRANDING.md); this project is not endorsed by Tuya or Homebridge.
 
-Current version: **1.1.8**
+Current version: **1.1.9**
 
 ### Security update (issue #22): bounded, plugin-only settings backups
 
@@ -736,12 +752,6 @@ Advanced `externalControlStateMode` values:
 - `followReverseControl` — Tuya-app state follows `reverseControl`; kept for unusual motors.
 
 
-### Forcing Apple Home to re-import Homebridge names
-
-Apple Home may keep old controller-side names for bridged services, such as `Bathroom 1`, `Bathroom 2`, and `Bathroom 3`, even after Homebridge shows edited names like `Bathroom Ceiling`, `Bathroom Vent`, and `Bathroom Mirror`. If normal name sync does not update Apple Home, set **HomeKit name re-import token** in the plugin UI to a new value such as `names-v1`, save, and restart Homebridge.
-
-Changing this token intentionally gives Tuya accessories a new HomeKit identity and migrates the non-generic service names from the old Homebridge cache into the recreated services. Apple Home may treat them as new accessories, so rooms, favorites, and automations may need to be checked afterwards. Leave the token blank during normal use.
-
 ### v1.0.28 special override isolation
 
 Special override sections are isolated by detected device type. Pet Feeder options only apply to devices that look like pet feeders or expose pet-feeder DPs such as `quick_feed`, `manual_feed`, `slow_feed`, or `feed_state`. Blind/window-covering options only apply to blinds, curtains, or shades. AC temperature options only apply to AC-looking devices. Switch channel names only apply to switch/outlet devices with Tuya switch DPs. This prevents old or accidental settings from making blinds appear as pet feeders, pet feeders appear as blinds, or unrelated devices appear in the wrong override table.
@@ -751,7 +761,7 @@ Special override sections are isolated by detected device type. Pet Feeder optio
 
 The custom Pet Feeder override UI was removed because Apple Home does not provide a native Pet Feeder tile and forcing device categories from the UI could accidentally mix blinds, switches, and feeder settings. Real Tuya pet feeders still work automatically when Tuya reports category `cwwsq`.
 
-HomeKit naming is now based on the names saved in Homebridge configuration. For multi-gang switches/outlets, set `deviceOverrides[].switchNames` with every channel that should appear in Apple Home, for example `switch_1`, `switch_2`, and `switch_3`. If Apple Home has already cached stale names, set or change `options.homeKitNameReimportToken` once, save, and restart Homebridge.
+For multi-gang switches and outlets, set `deviceOverrides[].switchNames` for the channels you want to rename. The plugin updates the existing services after a restart.
 
 
 ### Optional fan speed presets (v1.1.0)

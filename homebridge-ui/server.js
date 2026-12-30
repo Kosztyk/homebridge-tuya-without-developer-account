@@ -505,10 +505,14 @@ function collectDevicesFromObject(root) {
       return { id, switchNames };
     }
 
-    mergeDuplicateOverrides(platform) {
+    mergeDuplicateOverrides(platform, onlyId) {
       const merged = [];
       const byId = new Map();
       for (const raw of platform.options.deviceOverrides || []) {
+        if (onlyId && firstString(raw?.id) !== onlyId) {
+          merged.push(raw);
+          continue;
+        }
         if (!raw || typeof raw !== 'object' || !firstString(raw.id)) continue;
         const id = firstString(raw.id);
         raw.id = id;
@@ -692,17 +696,11 @@ function collectDevicesFromObject(root) {
     async saveSwitchNamesToDisk(payload) {
       const { id, switchNames } = this.normaliseSwitchNamesPayload(payload);
       try {
-        const file = this.getConfigFile();
         const config = await this.readHomebridgeConfigFile();
-        // Match the proven manual repair path: update config.json directly,
-        // enable Homebridge-name sync, and change the re-import token once so
-        // Apple Home receives a new accessory identity with the corrected gang
-        // names. Do not rely on Homebridge UI's staged plugin config here.
         const backup = await this.backupTuyaPlatformConfig(config);
 
         const platform = this.findTuyaPlatformConfig(config, true);
-        this.mergeDuplicateOverrides(platform);
-        platform.options.syncHomebridgeNamesToHomeKit = true;
+        this.mergeDuplicateOverrides(platform, id);
 
         let override = platform.options.deviceOverrides.find((entry) => entry && entry.id === id);
         if (!override) {
@@ -710,27 +708,21 @@ function collectDevicesFromObject(root) {
           platform.options.deviceOverrides.push(override);
         }
 
-        override.switchNames = { ...switchNames };
-
-        const previousToken = firstString(platform.options.homeKitNameReimportToken);
-        // Match the manual Python script exactly: every GUI channel-name write
-        // creates a fresh re-import token. Reusing an old token lets Apple Home
-        // keep stale names such as Bathroom 1/2/3 even though config.json is fixed.
-        const token = `names-fixed-${Math.floor(Date.now() / 1000)}`;
-        platform.options.homeKitNameReimportToken = token;
-
+        // A partial edit must leave other channels and global options alone.
+        // Clearing the override is a separate, explicit action.
+        const existing = override.switchNames;
+        override.switchNames = existing && typeof existing === 'object' && !Array.isArray(existing)
+          ? { ...existing, ...switchNames }
+          : { ...switchNames };
         await this.writeHomebridgeConfigFile(config);
 
         const verifyConfig = await this.readHomebridgeConfigFile();
         const verifiedPlatform = this.findTuyaPlatformConfig(verifyConfig, false);
         const verifiedOverride = verifiedPlatform?.options?.deviceOverrides?.find((entry) => entry && entry.id === id);
         const verifiedNames = verifiedOverride?.switchNames;
-        const sameNames = verifiedNames && Object.keys(switchNames).length === Object.keys(verifiedNames).length
-          && Object.entries(switchNames).every(([code, name]) => verifiedNames[code] === name);
-        if (!verifiedPlatform
-            || verifiedPlatform.options?.syncHomebridgeNamesToHomeKit !== true
-            || verifiedPlatform.options?.homeKitNameReimportToken !== token
-            || !sameNames) {
+        const sameNames = verifiedNames && Object.keys(override.switchNames).length === Object.keys(verifiedNames).length
+          && Object.entries(override.switchNames).every(([code, name]) => verifiedNames[code] === name);
+        if (!sameNames) {
           throw new Error('Channel-name values did not survive config.json read-back verification.');
         }
 
@@ -738,8 +730,6 @@ function collectDevicesFromObject(root) {
           ok: true,
           id,
           switchNames: verifiedNames,
-          homeKitNameReimportToken: token,
-          previousHomeKitNameReimportToken: previousToken || null,
           backup,
           platformConfig: verifiedPlatform,
         };
@@ -764,17 +754,20 @@ function collectDevicesFromObject(root) {
         }
         const backup = await this.backupTuyaPlatformConfig(config);
         const platform = this.findTuyaPlatformConfig(config, false);
-        this.mergeDuplicateOverrides(platform);
+        this.mergeDuplicateOverrides(platform, id);
         let removed = false;
         platform.options.deviceOverrides = platform.options.deviceOverrides.filter((entry) => {
-          if (!entry || entry.id !== id) return true;
+          if (!entry || entry.id !== id || !Object.hasOwn(entry, 'switchNames')) return true;
           delete entry.switchNames;
           removed = true;
-          const keys = Object.keys(entry).filter((key) => key !== 'id' && entry[key] !== undefined && entry[key] !== null && entry[key] !== '');
-          return keys.length > 0;
+          return Object.keys(entry).some((key) => key !== 'id');
         });
         await this.writeHomebridgeConfigFile(config);
-        return { ok: true, id, removed, backup, platformConfig: platform };
+        const verified = this.findTuyaPlatformConfig(await this.readHomebridgeConfigFile(), false);
+        if (!verified || verified.options.deviceOverrides.some(entry => entry?.id === id && entry.switchNames)) {
+          throw new Error('Could not verify removal of the selected channel names.');
+        }
+        return { ok: true, id, removed, backup, platformConfig: verified };
       } catch (error) {
         if (error instanceof RequestError) throw error;
         throw new RequestError(error.message || 'Failed to remove channel names from config.json.', { status: 500 });

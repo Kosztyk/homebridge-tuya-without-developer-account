@@ -160,6 +160,23 @@ function configureName(accessory, service, name, options = {}) {
     accessory.accessory.context.homeKitServiceNames = contextNames;
     accessory.accessory.context.homebridgeServiceNames = homebridgeContextNames;
 
+    // Track explicit switch labels separately. Once an override is removed,
+    // its last value is no longer evidence of a user rename in Apple Home.
+    const context = accessory.accessory.context;
+    const switchChannel = /^switch(?:_|$)/.test(service.subtype || '');
+    const priorOverride = switchChannel && context.tuyaSwitchOverrides?.[subtypeKey];
+    if (switchChannel && forcedName !== priorOverride) {
+        if (forcedName) {
+            context.tuyaSwitchOverrides ??= {};
+            context.tuyaSwitchOverrides[subtypeKey] = forcedName;
+        } else if (priorOverride) {
+            delete context.tuyaSwitchOverrides[subtypeKey];
+            if (contextNames[subtypeKey] === priorOverride) delete contextNames[subtypeKey];
+            if (homebridgeContextNames[subtypeKey] === priorOverride) delete homebridgeContextNames[subtypeKey];
+        }
+        accessory.namesChanged = true;
+    }
+
     let targetName;
     if (forcedName) {
         targetName = forcedName;
@@ -173,20 +190,9 @@ function configureName(accessory, service, name, options = {}) {
             : [contextNames[subtypeKey], currentConfiguredName, currentName, displayName];
         for (const candidate of orderedCandidates) {
             const safe = toSafeName(candidate, '');
-            if (safe && !looksLikePluginGeneratedName(safe, generatedName, accessory, service)) {
+            if (safe && safe !== priorOverride && !looksLikePluginGeneratedName(safe, generatedName, accessory, service)) {
                 targetName = safe;
                 break;
-            }
-        }
-        // If Homebridge has a service displayName that differs from the generated
-        // default, use it even when it looks like a short/simple name. This is the
-        // generic multi-gang repair path for any room/device, not just Bathroom.
-        if (!targetName) {
-            const safeDisplayName = toSafeName(displayName, '');
-            if (safeDisplayName
-                && normalizeNameForCompare(safeDisplayName) !== normalizeNameForCompare(generatedName)
-                && !looksLikePluginGeneratedName(safeDisplayName, generatedName, accessory, service)) {
-                targetName = safeDisplayName;
             }
         }
         targetName = targetName || generatedName;
@@ -198,6 +204,22 @@ function configureName(accessory, service, name, options = {}) {
     if (targetName && !looksLikePluginGeneratedName(targetName, generatedName, accessory, service)) {
         contextNames[subtypeKey] = targetName;
         homebridgeContextNames[subtypeKey] = targetName;
+    }
+    // Remember generated suffixes (including numbered USB channels) so a
+    // future Tuya rename can update them without rebuilding the services.
+    const deviceName = (0, util_1.sanitizeName)(accessory.device?.name);
+    const key = service.UUID + ':' + (service.subtype || '');
+    if (!forcedName && targetName === generatedName && deviceName && generatedName.startsWith(deviceName + ' ')) {
+        context.tuyaNameSuffixes ??= {};
+        const suffix = generatedName.slice(deviceName.length);
+        if (context.tuyaNameSuffixes[key] !== suffix) accessory.namesChanged = true;
+        context.tuyaNameSuffixes[key] = suffix;
+    } else if (context.tuyaNameSuffixes?.[key] !== undefined) {
+        delete context.tuyaNameSuffixes[key];
+        accessory.namesChanged = true;
+    }
+    if (targetName !== displayName || targetName !== currentName || targetName !== currentConfiguredName) {
+        accessory.namesChanged = true;
     }
     // Keep Homebridge's in-memory displayName aligned too. updateCharacteristic()
     // alone does not reliably change the card/service name shown by every UI.

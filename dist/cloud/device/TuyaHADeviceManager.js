@@ -439,7 +439,7 @@ class TuyaHADeviceManager extends events_1.default {
         else if (bizCode === 'nameUpdate') {
             device.name = data.bizData?.name || device.name;
         }
-        this.emit(Events.DEVICE_INFO_UPDATE, device, []);
+        this.emit(Events.DEVICE_INFO_UPDATE, device, [], bizCode);
     }
 }
 exports.default = TuyaHADeviceManager;

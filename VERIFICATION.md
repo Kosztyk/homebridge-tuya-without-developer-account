@@ -1,4 +1,14 @@
-# Homebridge certification request · v1.1.8
+# Homebridge certification request · v1.1.9
+
+The [review of 1.1.8](https://github.com/homebridge/plugins/issues/1290#issuecomment-8218654936) confirmed the previous five fixes and identified one more issue with accessory identity.
+
+- `getHomeKitUUID()` generates new UUIDs from `device.id` alone. On restore, a matching cached `context.deviceID` preserves an older UUID in place. The plugin never regenerates the prior name-dependent UUID.
+- The settings UI and server no longer create, change or use name re-import tokens. Channel edits leave other devices and global settings intact.
+- Tuya rename events update existing names without rebuilding services. Channel labels are excluded from service cleanup decisions. The [upgrade notes](README.md#v119--rename-devices-without-replacing-accessories) cover separately paired devices.
+
+Run `npm ci`, then `node --test test/accessory-identity.test.js test/settings-backups.test.js`. The tests use Homebridge’s accessory serializer, registration events and temporary settings files to check repeated renames, cache reuse, unchanged services, override removal and real device deletion. The MQTT events and devices are simulated.
+
+## Changes in 1.1.8
 
 The [manual review of 1.1.7](https://github.com/homebridge/plugins/issues/1290#issuecomment-8180132222) identified five issues. The Homebridge team tracks certification in [request #1290](https://github.com/homebridge/plugins/issues/1290).
 

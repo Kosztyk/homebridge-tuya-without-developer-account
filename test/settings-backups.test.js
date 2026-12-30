@@ -91,6 +91,105 @@ test('HomeKit channel name save and removal share the rolling snapshot', async t
   await f.verify(previous);
   assert.ok(!(await f.read(f.active)).platforms[1].options.deviceOverrides.some(x=>x.switchNames));
 });
+test('partial and repeated name edits keep legacy settings and other devices unchanged', async t => {
+  const initial = config();
+  const options = initial.platforms[1].options;
+  options.homeKitNameReimportToken = 'names-fixed-123';
+  options.syncHomebridgeNamesToHomeKit = false;
+  options.preserveHomeKitNames = false;
+  options.deviceOverrides[0].category = 'kg';
+  options.deviceOverrides[0].switchNames.switch_2 = 'Keep this name';
+  options.deviceOverrides.push(
+    { id: 'device-b', switchNames: { switch_1: 'Office' } },
+    { id: 'device-b', fan: { speedPresets: [50, 100] } }
+  );
+  const f = await fixture(t, initial);
+  const expected = plain(initial);
+  const edited = expected.platforms[1].options.deviceOverrides[0];
+  for (const name of ['First edit', 'First edit', 'New edit']) {
+    const before = plain(expected.platforms[1]);
+    const response = await f.server.saveSwitchNamesToDisk({ id: 'device-a', switchNames: { switch_1: name } });
+    await f.verify(before);
+    edited.switchNames.switch_1 = name;
+    assert.deepEqual(await f.read(f.active), expected);
+    assert.deepEqual(plain(response.switchNames), edited.switchNames);
+    assert.ok(!('homeKitNameReimportToken' in response));
+    assert.ok(!('previousHomeKitNameReimportToken' in response));
+  }
+  await f.server.removeSwitchNamesFromDisk({ id: 'device-a' });
+  delete edited.switchNames;
+  assert.deepEqual(await f.read(f.active), expected);
+});
+
+test('the names editor stages only explicit channels and leaves removed names cleared on the next save', async t => {
+  const html = fs.readFileSync(require.resolve('../homebridge-ui/public/index.html'), 'utf8');
+  assert.doesNotMatch(html + JSON.stringify(require('../config.schema.json')), /homekitnamereimporttoken|re-import token/i);
+  const script = html.split('<script>')[1].split('</script>')[0].replace(
+    "  window.homebridge.addEventListener('ready', init);",
+    `  window.editor = { addOrUpdateSwitchNames, removeSelectedSwitchNames, saveConfig, load(platform) {
+         isAuthenticated = true;
+         applyPlatformConfigFromServer(platform);
+         detectedDevices = [{ id: 'device-a', schemaCodes: ['switch_1', 'switch_2'],
+           homebridgeServiceNames: { switch_1: 'Cached name', switch_2: 'Another cached name' } }];
+         renderSwitchChannelEditor();
+       } };`
+  );
+  const initial = config();
+  const platform = initial.platforms[1];
+  Object.assign(platform.options, { userCode: 'test', syncHomebridgeNamesToHomeKit: false, preserveHomeKitNames: false });
+  platform.options.deviceOverrides.push({ id: 'device-b', switchNames: { switch_1: 'Other' } });
+  const f = await fixture(t, initial);
+  const controls = new Map();
+  function getElementById(id) {
+    if (!controls.has(id)) controls.set(id, { value: '', checked: false, querySelectorAll: () => [] });
+    return controls.get(id);
+  }
+  getElementById('tuyaNodevName').value = platform.name;
+  getElementById('tuyaNodevSwitchDevice').value = 'device-a';
+  const container = getElementById('tuyaNodevSwitchChannels');
+  let entered = {};
+  const document = { getElementById, querySelectorAll: () =>
+    Array.from(container.innerHTML.matchAll(/data-code="([^"]+)" value="([^"]*)"/g),
+      ([, code, value]) => ({ getAttribute: () => code, value: entered[code] ?? value })) };
+  const handlers = {
+    '/config/switch-names/save': 'saveSwitchNamesToDisk',
+    '/config/switch-names/remove': 'removeSwitchNamesFromDisk',
+    '/config/platform': 'getPlatformConfigFromDisk',
+    '/config/platform/save': 'savePlatformConfigToDisk',
+  };
+  let staged;
+  const homebridge = {
+    request: (route, payload) => f.server[handlers[route]](payload),
+    updatePluginConfig: async blocks => { staged = plain(blocks[0]); },
+    savePluginConfig: async () => {
+      const saved = await f.read(f.active);
+      assert.deepEqual(staged, saved.platforms[1]);
+    },
+    showSpinner() {}, hideSpinner() {}, toast: { success() {}, error: assert.fail },
+  };
+  const window = {};
+  vm.runInNewContext(script, { window, document, homebridge, setTimeout, clearTimeout });
+  window.editor.load(platform);
+  assert.match(container.innerHTML, /data-code="switch_2" value="" placeholder="Another cached name"/);
+  entered = { switch_1: 'Desk lamp' };
+  await window.editor.addOrUpdateSwitchNames();
+  const expected = plain(platform);
+  expected.options.deviceOverrides[0].switchNames = { switch_1: 'Desk lamp' };
+  assert.deepEqual(staged, expected);
+  entered = {};
+  await window.editor.removeSelectedSwitchNames();
+  expected.options.deviceOverrides.shift();
+  assert.deepEqual(staged, expected);
+  assert.ok(document.querySelectorAll().every(field => field.value === ''));
+  await window.editor.saveConfig();
+  assert.deepEqual(staged.options.deviceOverrides, expected.options.deviceOverrides);
+  assert.equal(staged.options.syncHomebridgeNamesToHomeKit, false);
+  assert.ok(!('homeKitNameReimportToken' in staged.options));
+  entered = { switch_2: 'Closet' };
+  await window.editor.saveConfig();
+  assert.deepEqual(staged.options.deviceOverrides, [...expected.options.deviceOverrides, { id: 'device-a', switchNames: { switch_2: 'Closet' } }]);
+  assert.ok(!('homeKitNameReimportToken' in staged.options));
+});
 test('first installation records null instead of backing up other plugins', async t => {
   const initial = config(); initial.platforms = [initial.platforms[0]];
   const f = await fixture(t,initial);

@@ -1,3 +1,10 @@
+# 1.1.9
+
+- Generate new HomeKit accessory UUIDs from the Tuya device ID alone. Reuse existing bridged accessories by device ID, including those paired under older UUIDs. Keep the Homebridge accessory cache when upgrading.
+- Apply channel edits and Tuya app renames to existing accessories. Preserve unrelated channel names, settings and service bindings. Remove the name re-import control and ignore old tokens.
+- Keep name edits separate from the configuration changes that trigger service cleanup. Add regression tests for cache restoration, repeated edits, clearing overrides and live rename events.
+- **Before upgrading separately paired devices**, record their rooms and automations. An `unbridged` device paired with the old name re-import setting may need a one-time re-pair because Homebridge supplies no cached accessory for it.
+
 # 1.1.8
 
 - Preserve cached accessories when a Tuya home, device or scene list fails or is malformed. Defer cleanup while device specifications are missing.

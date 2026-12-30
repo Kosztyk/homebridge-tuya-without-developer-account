@@ -171,12 +171,6 @@
   <small class="form-text text-muted">When enabled, the plugin pushes the names shown in Homebridge Accessories into HomeKit Name and ConfiguredName for all services on every restart. Explicit channel names still take priority.</small>
 
   <div class="form-group mt-3">
-    <label for="tuyaNodevHomeKitNameReimportToken">HomeKit name re-import token</label>
-    <input id="tuyaNodevHomeKitNameReimportToken" class="form-control" type="text" placeholder="Leave blank normally, or enter names-v1 to force re-import">
-    <small class="form-text text-muted">Use only when Apple Home keeps stale names like Bathroom 1/2/3. Change this token once, save, and restart Homebridge. Apple Home will see Tuya accessories as new, so you may need to move them back to rooms/favorites/automations.</small>
-  </div>
-
-  <div class="form-group mt-3">
     <label for="tuyaNodevSwitchDevice">Select multi-switch / outlet device</label>
     <select id="tuyaNodevSwitchDevice" class="form-control">
       <option value="">Load devices first...</option>
@@ -194,7 +188,7 @@
   </div>
 
   <div id="tuyaNodevSwitchStatus" class="tuya-nodev-ac-status alert alert-secondary">
-    Names shown in Homebridge Accessories are auto-filled here when available. Fill every channel name you want Apple Home to receive, then Save Configuration and restart.
+    Enter the channel names you want to change, then click Add / Update Channel Names and restart Homebridge. Blank fields leave names unchanged. The plugin updates the existing accessory. If Apple Home keeps a custom name, edit it there.
   </div>
 
   <div class="tuya-nodev-table-wrap">
@@ -613,7 +607,6 @@
     }
     cfg.options.preserveHomeKitNames = $('tuyaNodevPreserveNames')?.checked !== false;
     cfg.options.syncHomebridgeNamesToHomeKit = $('tuyaNodevSyncHomebridgeNames')?.checked !== false;
-    cfg.options.homeKitNameReimportToken = ($('tuyaNodevHomeKitNameReimportToken')?.value || '').trim();
     if (!Array.isArray(cfg.options.deviceOverrides)) {
       cfg.options.deviceOverrides = [];
     }
@@ -659,18 +652,16 @@
     }
   }
 
-  async function syncCanonicalConfigToHomebridge(saveToDisk = false) {
-    // Direct backend writes are intentionally retained because they reproduce the
-    // proven Python repair. Immediately reread that exact disk state and mirror it
-    // into Homebridge's official plugin config buffer. When requested, save the
-    // same canonical object through Homebridge too, preventing a stale UI buffer
-    // from overwriting the direct write later.
-    const loaded = await loadPlatformConfigFromDisk();
-    if (!loaded) throw new Error('Could not reread the Tuya platform from config.json.');
+  async function syncCanonicalConfigToHomebridge(saveToDisk = false, verifiedPlatform) {
+    // A name edit returns a verified disk snapshot. Stage that exact object
+    // so unrelated form defaults cannot be written back with a channel name.
+    if (!verifiedPlatform && !await loadPlatformConfigFromDisk()) {
+      throw new Error('Could not reread the Tuya platform from config.json.');
+    }
     isUpdatingPluginConfig = true;
     if (homebridge.disableSaveButton) homebridge.disableSaveButton();
     try {
-      await homebridge.updatePluginConfig([clone(currentConfig)]);
+      await homebridge.updatePluginConfig([clone(verifiedPlatform || currentConfig)]);
       if (saveToDisk && homebridge.savePluginConfig) {
         await homebridge.savePluginConfig();
       }
@@ -1099,8 +1090,7 @@
     return target;
   }
 
-  function mergeDuplicateDeviceOverridesInUi() {
-    const cfg = ensureConfig();
+  function mergeDuplicateDeviceOverridesInUi(cfg = ensureConfig()) {
     const merged = [];
     const byId = new Map();
     for (const item of cfg.options.deviceOverrides || []) {
@@ -1139,9 +1129,8 @@
       return;
     }
     // Never normalise a server/disk config through form controls while loading.
-    // During init those controls still contain defaults (unchecked Adaptive
-    // Lighting, blank re-import token), which previously erased valid disk values
-    // in memory before the UI had even rendered them.
+    // During init those controls still contain defaults that would overwrite
+    // saved settings before the UI has rendered them.
     const existingUserCode = getUserCode();
     currentConfig = clone(platformConfig);
     currentConfig.platform = PLATFORM;
@@ -1154,7 +1143,7 @@
     }
     $('tuyaNodevAllowUnsafeJavaScriptOverrides').checked = Object.hasOwn(currentConfig.options, 'allowUnsafeJavaScriptOverrides') && currentConfig.options.allowUnsafeJavaScriptOverrides === true;
     setAdaptiveLightingValue(currentConfig.options.enableAdaptiveLighting === true);
-    mergeDuplicateDeviceOverridesInUi();
+    mergeDuplicateDeviceOverridesInUi(currentConfig);
   }
 
   async function loadPlatformConfigFromDisk() {
@@ -1187,31 +1176,6 @@
       applyPlatformConfigFromServer(res.platformConfig);
     }
     setAdaptiveLightingValue(res?.enabled === true);
-    return res;
-  }
-
-  async function persistSwitchNamesToDisk(id, switchNames) {
-    const res = await homebridge.request('/config/switch-names/save', {
-      id,
-      switchNames,
-      // The backend deliberately generates a fresh HomeKit re-import token for
-      // every channel-name save, exactly like the manual Python repair script.
-    });
-    if (res?.platformConfig) {
-      applyPlatformConfigFromServer(res.platformConfig);
-    }
-    if (res?.homeKitNameReimportToken && $('tuyaNodevHomeKitNameReimportToken')) {
-      $('tuyaNodevHomeKitNameReimportToken').value = res.homeKitNameReimportToken;
-      ensureConfig().options.homeKitNameReimportToken = res.homeKitNameReimportToken;
-    }
-    return res;
-  }
-
-  async function removeSwitchNamesFromDisk(id) {
-    const res = await homebridge.request('/config/switch-names/remove', { id });
-    if (res?.platformConfig) {
-      applyPlatformConfigFromServer(res.platformConfig);
-    }
     return res;
   }
 
@@ -1310,7 +1274,7 @@
         <tbody>${allCodes.map((code) => `
           <tr>
             <td><code>${escapeHtml(code)}</code></td>
-            <td><input class="form-control tuya-nodev-switch-name-input" type="text" data-code="${escapeHtml(code)}" value="${escapeHtml(configured[code] || cachedNames[code] || '')}" placeholder="Leave blank to preserve the HomeKit name"></td>
+            <td><input class="form-control tuya-nodev-switch-name-input" type="text" data-code="${escapeHtml(code)}" value="${escapeHtml(configured[code] || '')}" placeholder="${escapeHtml(cachedNames[code] || 'Leave blank to keep the current name')}"></td>
           </tr>`).join('')}</tbody>
       </table>`;
   }
@@ -1374,31 +1338,13 @@
       }
     }
 
-    const override = ensureDeviceOverride(id);
     const keys = Object.keys(switchNames).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
     if (keys.length > 0) {
-      override.switchNames = {};
-      for (const key of keys) {
-        override.switchNames[key] = switchNames[key];
-      }
-
-      const device = detectedDevices.find((item) => item.id === id);
-      if (device) {
-        device.homebridgeServiceNames = device.homebridgeServiceNames && typeof device.homebridgeServiceNames === 'object'
-          ? device.homebridgeServiceNames
-          : {};
-        for (const key of keys) {
-          device.homebridgeServiceNames[key] = switchNames[key];
-        }
-      }
-    } else if (inputs.length > 0) {
-      // Do not delete existing switchNames just because the currently visible
-      // editor fields are blank. Empty fields mean "leave unchanged"; the red
-      // Remove button is the only UI path that intentionally removes names.
+      // Only Remove Channel Name Overrides intentionally clears saved names.
+      const override = ensureDeviceOverride(id);
+      override.switchNames = { ...override.switchNames, ...switchNames };
     }
-
-    mergeDuplicateDeviceOverridesInUi();
-    return { id, keys };
+    return { id, keys, switchNames };
   }
 
   async function addOrUpdateSwitchNames() {
@@ -1407,25 +1353,17 @@
       setSwitchStatus('Select a switch/outlet device first.', 'warning');
       return;
     }
-    const override = findDeviceOverride(result.id);
-    const switchNames = override?.switchNames || {};
     if (result.keys.length > 0) {
       try {
-        // Persist immediately to config.json as well as the Homebridge UI staging
-        // buffer. This avoids Homebridge UI re-render/native-save races that were
-        // dropping switch_2/switch_3 and making the table empty after restart.
-        const persisted = await persistSwitchNamesToDisk(result.id, switchNames);
-        // The direct write above is the same operation as the proven Python
-        // script. Now mirror the reread canonical disk object into Homebridge's
-        // official config buffer and save that same object, so Homebridge UI can
-        // never overwrite the repair with a stale pre-edit copy.
-        await syncCanonicalConfigToHomebridge(true);
+        const { id, switchNames } = result;
+        const persisted = await homebridge.request('/config/switch-names/save', { id, switchNames });
+        await syncCanonicalConfigToHomebridge(true, persisted.platformConfig);
         const verified = findDeviceOverride(result.id)?.switchNames || {};
         const verifiedOk = result.keys.every((key) => verified[key] === switchNames[key]);
         if (!verifiedOk) {
-          throw new Error('Homebridge official save did not preserve every switchNames value after the direct config.json repair.');
+          throw new Error('Homebridge did not retain all the specified channel names.');
         }
-        setSwitchStatus(`Explicit channel names saved and verified in config.json for ${result.keys.length} channel(s): ${result.keys.join(', ')}. Re-import token: ${persisted?.homeKitNameReimportToken || 'unchanged'}. Restart Homebridge and reopen Apple Home.`, 'success');
+        setSwitchStatus(`Saved names for ${result.keys.join(', ')}. Restart Homebridge to update the existing accessory.`, 'success');
         homebridge.toast.success('Channel names were written directly to config.json.', 'Tuya');
       } catch (e) {
         setSwitchStatus(e.message || 'Failed to save channel names to config.json.', 'danger');
@@ -1433,10 +1371,10 @@
         return;
       }
     } else {
-      setSwitchStatus('No explicit names entered. HomeKit-renamed services will still be preserved by the global option.', 'info');
+      setSwitchStatus('No names entered. Existing names are unchanged.', 'info');
+      return;
     }
     // Keep the table on the canonical disk state after the verified dual save.
-    await loadPlatformConfigFromDisk();
     isDirty = false;
     renderSwitchNameOverrides();
     renderSwitchChannelEditor();
@@ -1450,23 +1388,17 @@
       setSwitchStatus('Select a switch/outlet device first.', 'warning');
       return;
     }
-    const override = findDeviceOverride(id);
-    if (override) {
-      delete override.switchNames;
-      removeEmptyDeviceOverride(id);
-    }
     try {
-      await removeSwitchNamesFromDisk(id);
-      await syncCanonicalConfigToHomebridge(true);
-      await loadPlatformConfigFromDisk();
+      const result = await homebridge.request('/config/switch-names/remove', { id });
+      await syncCanonicalConfigToHomebridge(true, result.platformConfig);
+      if (findDeviceOverride(id)?.switchNames) throw new Error('Homebridge did not clear the selected channel names.');
     } catch (e) {
       setSwitchStatus(e.message || 'Failed to remove channel names from config.json.', 'danger');
       return;
     }
-    markDirty();
     renderSwitchNameOverrides();
     renderSwitchChannelEditor();
-    setSwitchStatus('Explicit channel-name overrides removed from config.json. Preserved HomeKit names will be used.', 'success');
+    setSwitchStatus('Removed the selected device’s channel name overrides. Restart Homebridge to apply your naming preferences.', 'success');
   }
 
   function getDeviceName(id) {
@@ -2083,15 +2015,9 @@
       homebridge.showSpinner();
       $('tuyaNodevSave').disabled = true;
 
-      // Final harvest of all visible channel-name inputs before saving. If the
-      // HomeKit Names editor currently contains explicit names, persist them
-      // through the same direct config.json path that the manual Python script
-      // proved reliable, before any staged Homebridge UI save can run.
-      const visibleSwitchNameResult = collectVisibleSwitchNames();
-      if (visibleSwitchNameResult.id && visibleSwitchNameResult.keys && visibleSwitchNameResult.keys.length) {
-        const override = findDeviceOverride(visibleSwitchNameResult.id);
-        await persistSwitchNamesToDisk(visibleSwitchNameResult.id, override?.switchNames || {});
-      }
+      // Include typed names in this single platform save, preserving other
+      // pending edits and the backup from before the user clicked Save.
+      collectVisibleSwitchNames();
       isSavingConfig = true;
       // Compare before/after config.json so a stale Homebridge form cannot silently
       // drop the new fan override while still displaying a success toast.
@@ -2172,7 +2098,6 @@
       setAdaptiveLightingValue(currentConfig.options?.enableAdaptiveLighting === true);
       $('tuyaNodevPreserveNames').checked = currentConfig.options?.preserveHomeKitNames !== false;
       $('tuyaNodevSyncHomebridgeNames').checked = currentConfig.options?.syncHomebridgeNamesToHomeKit !== false;
-      if ($('tuyaNodevHomeKitNameReimportToken')) { $('tuyaNodevHomeKitNameReimportToken').value = currentConfig.options?.homeKitNameReimportToken || ''; }
       ensureConfig();
 
       // IMPORTANT: this plugin uses a fully custom configuration editor.
@@ -2213,7 +2138,6 @@
           }
           $('tuyaNodevPreserveNames').checked = block.options?.preserveHomeKitNames !== false;
           $('tuyaNodevSyncHomebridgeNames').checked = block.options?.syncHomebridgeNamesToHomeKit !== false;
-          if ($('tuyaNodevHomeKitNameReimportToken')) { $('tuyaNodevHomeKitNameReimportToken').value = block.options?.homeKitNameReimportToken || ''; }
           ensureConfig();
           renderAcOverrides();
           renderSwitchNameOverrides();

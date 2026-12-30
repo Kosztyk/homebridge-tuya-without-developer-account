@@ -126,13 +126,6 @@ class TuyaPlatform {
     this.options.syncHomebridgeNamesToHomeKit = typeof this.options.syncHomebridgeNamesToHomeKit === 'boolean'
       ? this.options.syncHomebridgeNamesToHomeKit
       : true;
-    // Optional one-time HomeKit identity bump. Apple Home can keep old per-service
-    // names (for example Bathroom 1/2/3) in the controller cache even after the
-    // plugin updates Name/ConfiguredName. Setting this token changes the HAP UUID
-    // for Tuya accessories, so Apple Home imports them as fresh accessories using
-    // the names currently stored in Homebridge's cached services. Change the token
-    // only when you intentionally want a HomeKit re-import/name migration.
-    this.options.homeKitNameReimportToken = String(this.options.homeKitNameReimportToken || '').trim();
 
     if (!this.options.userCode || String(this.options.userCode).trim().length === 0) {
       this.log.error("[Tuya QR] Missing Tuya User Code. Open Homebridge UI → Plugins → Tuya without developer account for Homebridge → Settings, generate/scan the QR code, then save.");
@@ -579,7 +572,9 @@ class TuyaPlatform {
       throw new Error('Tuya discovery returned no usable inventory.');
     }
 
-    this.configHash = new ConfigHash(this.api.user.storagePath(), "tuya-cloud-configs");
+    // Older hashes included channel labels. Start a fresh structural baseline
+    // so the first upgrade cannot look like a request to prune switch services.
+    this.configHash = new ConfigHash(this.api.user.storagePath(), "tuya-service-configs");
 
     for (const device of devices) {
       const deviceConfig = this.getDeviceConfig(device);
@@ -610,10 +605,6 @@ class TuyaPlatform {
         fan: deviceConfig?.fan ? JSON.stringify(deviceConfig.fan) : undefined,
         globalAdaptiveLighting: !!this.options.enableAdaptiveLighting,
         adaptiveLighting: deviceConfig?.adaptiveLighting ? JSON.stringify(deviceConfig.adaptiveLighting) : undefined,
-        globalPreserveHomeKitNames: this.options.preserveHomeKitNames !== false,
-        globalSyncHomebridgeNamesToHomeKit: this.options.syncHomebridgeNamesToHomeKit !== false,
-        preserveHomeKitNames: typeof deviceConfig?.preserveHomeKitNames === 'boolean' ? deviceConfig.preserveHomeKitNames : undefined,
-        switchNames: deviceConfig?.switchNames ? JSON.stringify(deviceConfig.switchNames) : undefined,
       };
       const { changed: configChanged } = this.configHash.hasConfigChanged(device.id, configToHash);
       device.configChanged = configChanged;
@@ -649,12 +640,6 @@ class TuyaPlatform {
     const bound = new Set(this.accessoryHandlers.map(handler => handler.accessory.context.deviceID));
     for (const device of manager.devices) {
       if (pending.has(device.id) || bound.has(device.id)) continue;
-      // Do not migrate a cached HomeKit identity on an incomplete snapshot.
-      if (pending.size) {
-        const uuid = this.getHomeKitUUID(device);
-        const cached = this.findCachedAccessoryForDevice(device, uuid);
-        if (cached && cached.UUID !== uuid) continue;
-      }
       this.addAccessory(device);
       bound.add(device.id);
     }
@@ -904,10 +889,23 @@ class TuyaPlatform {
       const idMatch = config.id === device.id || config.id === device.uuid || config.id === device.product_id || config.id === "global";
       return idMatch;
     });
-    const config = matches.find(config => config.id === device.id || config.id === device.uuid) ||
-      matches.find(config => config.id === device.product_id) ||
-      matches.find(config => config.id === "global");
-    return this.isolateDeviceConfigForDevice(device, config);
+    const exact = matches.find(config => config.id === device.id);
+    const fallback = matches.find(config => config !== exact && config.id === device.uuid)
+      || matches.find(config => config.id === device.product_id)
+      || matches.find(config => config.id === "global");
+    // A channel-only entry created by the UI must not change the device type
+    // or bridged/external setting inherited from a product or UUID override.
+    if (exact?.switchNames && fallback
+        && Object.keys(exact).every(key => ['id', 'switchNames', 'preserveHomeKitNames'].includes(key))) {
+      const inherited = this.isolateDeviceConfigForDevice(device, fallback);
+      const local = this.isolateDeviceConfigForDevice(device, exact);
+      const merged = { ...inherited, ...local };
+      if (inherited.switchNames && local.switchNames) {
+        merged.switchNames = { ...inherited.switchNames, ...local.switchNames };
+      }
+      return merged;
+    }
+    return this.isolateDeviceConfigForDevice(device, exact || fallback);
   }
 
   getDeviceSchemaConfig(device, code) {
@@ -935,101 +933,65 @@ class TuyaPlatform {
   }
 
   getHomeKitUUID(device) {
-    const token = String(this.options.homeKitNameReimportToken || '').trim();
-    if (!token) {
-      return this.api.hap.uuid.generate(device.id);
-    }
-    // When the explicit re-import token is in use, also include the effective
-    // HomeKit naming inputs. This avoids the stale-name case where Apple Home
-    // keeps an old accessory identity even after switchNames were corrected.
-    const deviceConfig = this.getDeviceConfig(device) || {};
-    const namingSeed = JSON.stringify({
-      deviceName: device?.name || '',
-      switchNames: deviceConfig.switchNames || {},
-      category: deviceConfig.category || '',
-    });
-    return this.api.hap.uuid.generate(`${device.id}:homekit-name-reimport:${token}:${namingSeed}`);
-  }
-
-  getLegacyHomeKitUUID(device) {
     return this.api.hap.uuid.generate(device.id);
   }
 
-  findCachedAccessoryForDevice(device, preferredUUID) {
-    return this.cachedAccessories.find(accessory => accessory.UUID === preferredUUID)
-      || this.cachedAccessories.find(accessory => accessory.context?.deviceID === device.id)
-      || this.cachedAccessories.find(accessory => accessory.UUID === this.getLegacyHomeKitUUID(device));
+  findCachedAccessoryForDevice(device, uuid) {
+    // Older installations can have a different UUID. Keep the paired object
+    // (including its original UUID and services) when the Tuya ID matches.
+    return this.cachedAccessories.find(accessory => accessory.UUID === uuid)
+      || this.cachedAccessories.find(accessory => accessory.context?.deviceID === device.id);
   }
 
-  isGeneratedServiceName(name, device, service) {
-    const raw = String(name || '').trim();
-    if (!raw) {
-      return true;
+  updateDeviceName(accessory, device, config) {
+    const context = accessory.context;
+    const name = sanitizeName(device.name);
+    if (!name || context.tuyaDeviceName === name) return false;
+    // On the first load from older caches the accessory display name is the
+    // original Tuya name. Keep a separate baseline for subsequent app renames.
+    const previous = context.tuyaDeviceName || accessory.displayName;
+    context.tuyaDeviceName = name;
+    if (previous === name) return true;
+    const preserve = config?.preserveHomeKitNames ?? this.options.preserveHomeKitNames;
+    if (!preserve || accessory.displayName === previous) {
+      if (typeof accessory.updateDisplayName === 'function') accessory.updateDisplayName(name);
+      else accessory.displayName = name;
     }
-    const normalized = raw.toLowerCase().replace(/[_-]+/g, ' ').replace(/[^a-z0-9'\s]/g, ' ').replace(/\s+/g, ' ').trim();
-    const deviceName = String(device?.name || '').toLowerCase().replace(/[_-]+/g, ' ').replace(/[^a-z0-9'\s]/g, ' ').replace(/\s+/g, ' ').trim();
-    const subtype = String(service?.subtype || '').toLowerCase().replace(/[_-]+/g, ' ').replace(/[^a-z0-9'\s]/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!normalized) {
-      return true;
-    }
-    if (/^(accessory information|battery|service)$/.test(normalized)) {
-      return true;
-    }
-    if (/^(switch|outlet|plug|relay|channel|device)?\s*\d+$/.test(normalized)) {
-      return true;
-    }
-    if (subtype && normalized === subtype) {
-      return true;
-    }
-    const suffixMatch = String(service?.subtype || '').match(/(?:switch|control|scene|relay|outlet|plug|usb)[_\s-]*(\d+|usb\d+)$/i);
-    const suffix = suffixMatch ? String(suffixMatch[1]).toLowerCase() : '';
-    if (suffix && (normalized === suffix || normalized === `switch ${suffix}` || normalized === `outlet ${suffix}` || normalized === `plug ${suffix}`)) {
-      return true;
-    }
-    if (deviceName && suffix && normalized === `${deviceName} ${suffix}`) {
-      return true;
-    }
-    return false;
-  }
 
-  extractCachedServiceNames(device, cachedAccessory) {
-    const names = {};
-    if (!cachedAccessory || !Array.isArray(cachedAccessory.services)) {
-      return names;
-    }
-    const skipUUIDs = new Set([this.Service.AccessoryInformation.UUID, this.Service.Battery.UUID]);
-    for (const service of cachedAccessory.services) {
-      if (!service || skipUUIDs.has(service.UUID)) {
-        continue;
+    for (const service of accessory.services) {
+      const info = service.UUID === this.Service.AccessoryInformation.UUID;
+      const subtype = service.subtype;
+      if (subtype && config?.switchNames?.[subtype]) continue;
+      const key = service.UUID + ':' + (subtype || '');
+      // Only replace exact generated labels. A custom name can start with
+      // the same room name as the device without being derived from it.
+      const number = /^switch_(\d+)$/.exec(subtype || '')?.[1];
+      const suffix = context.tuyaNameSuffixes?.[key]
+        ?? (number && service.displayName === previous + ' ' + number ? ' ' + number : '');
+      const before = previous + suffix;
+      const after = name + suffix;
+      if (!info && service.displayName !== before) continue;
+      const labels = [this.Characteristic.ConfiguredName, this.Characteristic.Name]
+        .filter(type => service.testCharacteristic(type))
+        .map(type => service.getCharacteristic(type));
+      const custom = preserve && labels.find(c => c.value && c.value !== before && c.value !== after);
+      const label = custom ? custom.value : after;
+      if (!info) service.displayName = label;
+      for (const c of labels) {
+        if (c.value !== label) c.updateValue(label);
       }
-      const subtypeKey = String(service.subtype || service.displayName || service.UUID);
-      const candidates = [];
-      if (typeof service.displayName === 'string') {
-        candidates.push(service.displayName);
-      }
-      for (const characteristicType of [this.Characteristic.ConfiguredName, this.Characteristic.Name]) {
-        try {
-          if (service.testCharacteristic(characteristicType)) {
-            const value = service.getCharacteristic(characteristicType).value;
-            if (typeof value === 'string') {
-              candidates.push(value);
-            }
-          }
-        } catch {
-          // Ignore malformed cached characteristics.
+      if (subtype) {
+        for (const names of [context.homebridgeServiceNames, context.homeKitServiceNames]) {
+          if (names?.[subtype] === before) names[subtype] = label;
         }
       }
-      const selected = candidates
-        .map(value => sanitizeName(String(value || '').trim()) ?? String(value || '').trim())
-        .find(value => value && !this.isGeneratedServiceName(value, device, service));
-      if (selected) {
-        names[subtypeKey] = selected;
-      }
     }
-    return names;
+    return true;
   }
 
   addAccessory(device) {
+    // The MQTT bind event may overlap startup discovery.
+    if (this.getAccessoryHandler(device.id)) return;
     const deviceConfig = this.getDeviceConfig(device);
     if (deviceConfig?.category) {
       if (device.category !== deviceConfig.category && !device.original_category) {
@@ -1047,21 +1009,20 @@ class TuyaPlatform {
       return;
     }
     const uuid = this.getHomeKitUUID(device);
-    const existingAccessory = this.cachedAccessories.find(accessory => accessory.UUID === uuid);
-    const legacyAccessory = existingAccessory ? undefined : this.findCachedAccessoryForDevice(device, uuid);
-    const migratedServiceNames = legacyAccessory ? this.extractCachedServiceNames(device, legacyAccessory) : {};
-    if (Object.keys(migratedServiceNames).length > 0) {
-      this.log.info(`[Tuya QR] Found ${Object.keys(migratedServiceNames).length} cached Homebridge service name(s) for ${device.name}; will use them for HomeKit re-import.`);
-    }
+    const existingAccessory = this.findCachedAccessoryForDevice(device, uuid);
+    const safeName = sanitizeName(device.name) ?? (device.id || "Tuya Device");
     if (existingAccessory && !device.unbridged) {
       this.log.info("Restoring existing accessory from cache:", existingAccessory.displayName);
-      if (!existingAccessory.context || !existingAccessory.context.deviceID) {
-        this.log.info("Update accessory context:", existingAccessory.displayName);
-        existingAccessory.context.deviceID = device.id;
-        this.api.updatePlatformAccessories([existingAccessory]);
-      }
+      existingAccessory.context ??= {};
+      const repaired = existingAccessory.context.deviceID !== device.id;
+      existingAccessory.context.deviceID = device.id;
       try {
-        this.accessoryHandlers.push(AccessoryFactory.createAccessory(this, existingAccessory, device));
+        const renamed = this.updateDeviceName(existingAccessory, device, deviceConfig);
+        const handler = AccessoryFactory.createAccessory(this, existingAccessory, device);
+        if (repaired || renamed || handler.namesChanged) {
+          this.api.updatePlatformAccessories([existingAccessory]);
+        }
+        this.accessoryHandlers.push(handler);
       } catch (error) {
         this.guardCachedAccessory(existingAccessory);
         throw error;
@@ -1072,13 +1033,9 @@ class TuyaPlatform {
       }
     } else {
       this.log.info("Adding new accessory:", device.name);
-      const safeName = sanitizeName(device.name) ?? (device.id || "Tuya Device");
       const accessory = new this.api.platformAccessory(safeName, uuid);
       accessory.context.deviceID = device.id;
-      if (Object.keys(migratedServiceNames).length > 0) {
-        accessory.context.homebridgeServiceNames = { ...migratedServiceNames };
-        accessory.context.homeKitServiceNames = { ...migratedServiceNames };
-      }
+      accessory.context.tuyaDeviceName = safeName;
       const handler = AccessoryFactory.createAccessory(this, accessory, device);
       this.accessoryHandlers.push(handler);
       if (device.unbridged) {
@@ -1087,25 +1044,20 @@ class TuyaPlatform {
         this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
       }
       AccessoryFactory.configAccessory(this, accessory);
-      if (legacyAccessory && legacyAccessory.UUID !== accessory.UUID && !device.unbridged) {
-        this.log.warn(`[Tuya QR] Removing old cached HomeKit identity for ${device.name} after name re-import.`);
-        try {
-          this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [legacyAccessory]);
-        } catch (error) {
-          this.log.debug(`Failed to unregister old HomeKit identity for ${device.name}:`, error);
-        }
-        const legacyIndex = this.cachedAccessories.indexOf(legacyAccessory);
-        if (legacyIndex >= 0) {
-          this.cachedAccessories.splice(legacyIndex, 1);
-        }
-      }
     }
   }
 
-  async updateAccessoryInfo(device, info) {
+  async updateAccessoryInfo(device, info, change) {
     try {
       const handler = this.getAccessoryHandler(device?.id);
       if (!handler) {
+        return;
+      }
+      if (change === 'nameUpdate') {
+        // A rename needs no service or controller reconfiguration.
+        if (this.updateDeviceName(handler.accessory, device, this.getDeviceConfig(device)) && !device.unbridged) {
+          this.api.updatePlatformAccessories([handler.accessory]);
+        }
         return;
       }
       // Device manager emits asynchronously and does not await listeners.
@@ -1143,7 +1095,7 @@ class TuyaPlatform {
   }
 
   getAccessoryHandler(deviceID) {
-    return this.accessoryHandlers.find(handler => handler.device?.id === deviceID);
+    return this.accessoryHandlers.find(handler => handler.accessory.context.deviceID === deviceID);
   }
 }
 
