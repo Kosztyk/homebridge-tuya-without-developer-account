@@ -1,3 +1,11 @@
+## v1.1.10 – Missing sensor readings and alarm modes
+
+Apple Home shows **No Response** when a water, gas or methane detector is offline or its reading is missing or unrecognised. For a combined detector, any confirmed alarm takes priority. All readable channels must report a clear state before HomeKit shows **No Leak**.
+
+An alarm panel reports **Disarmed** only when Tuya reports `disarmed`. A missing or unsupported mode returns **No Response**. If the panel separately reports an alarm or SOS, the current state still shows the alarm.
+
+Valid readings restore the status automatically. Keep your existing pairing and configuration.
+
 ## v1.1.9 – Rename devices without replacing accessories
 
 The plugin now updates names on existing accessories. New UUIDs use only the Tuya device ID. If an earlier release assigned a different UUID, the plugin finds the cached accessory by its Tuya ID and keeps that UUID and its services. Saving channel names no longer changes the identity of other devices.
@@ -89,7 +97,7 @@ For motors that do not report live `percent_state` while moving, use `windowCove
 
 **Independent community plugin.** TUYA artwork is attributed in [BRANDING.md](BRANDING.md); this project is not endorsed by Tuya or Homebridge.
 
-Current version: **1.1.9**
+Current version: **1.1.10**
 
 ### Security update (issue #22): bounded, plugin-only settings backups
 

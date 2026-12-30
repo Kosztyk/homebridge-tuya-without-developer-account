@@ -13,22 +13,32 @@ class LeakSensor extends BaseAccessory_1.default {
     }
     configureServices() {
         const { LEAK_NOT_DETECTED, LEAK_DETECTED } = this.Characteristic.LeakDetected;
+        const { HapStatusError, HAPStatus } = this.platform.api.hap;
         const service = this.accessory.getService(this.Service.LeakSensor)
             || this.accessory.addService(this.Service.LeakSensor);
-        service.getCharacteristic(this.Characteristic.LeakDetected)
-            .onGet(() => {
-            const gas = this.getStatus('gas_sensor_status')
-                || this.getStatus('gas_sensor_state');
-            const ch4 = this.getStatus('ch4_sensor_state');
-            const water = this.getStatus('watersensor_state');
-            if ((gas && (gas.value === 'alarm' || gas.value === '1'))
-                || (ch4 && ch4.value === 'alarm')
-                || (water && water.value === 'alarm')) {
-                return LEAK_DETECTED;
+        service.getCharacteristic(this.Characteristic.LeakDetected).onGet(() => {
+            if (this.device?.online !== true) {
+                throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
             }
-            else {
-                return LEAK_NOT_DETECTED;
+            // An alarm on any channel takes priority. To clear a combined
+            // sensor, every readable channel must explicitly report a reset.
+            let hasReading = false;
+            let unknown = false;
+            for (const code of SCHEMA_CODE.LEAK) {
+                const schema = this.getSchema(code);
+                if (!schema || schema.mode === 'wo') continue;
+                const value = this.getStatus(schema.code)?.value;
+                const gas = code === 'gas_sensor_status' || code === 'gas_sensor_state';
+                if (value === 'alarm' || (gas && value === '1')) return LEAK_DETECTED;
+                // Tuya's legacy gas_sensor_state uses '1' for alarm and '2' for reset.
+                if (value === 'normal' || (code === 'gas_sensor_state' && value === '2')) {
+                    hasReading = true;
+                } else {
+                    unknown = true;
+                }
             }
+            if (hasReading && !unknown) return LEAK_NOT_DETECTED;
+            throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
         });
     }
 }

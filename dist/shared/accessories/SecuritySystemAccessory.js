@@ -67,7 +67,11 @@ class SecuritySystemAccessory extends BaseAccessory_1.default {
             home: this.isNightArm ? Target.NIGHT_ARM : Target.STAY_ARM,
             sos: Target.AWAY_ARM,
         };
-        return map[value] ?? (current ? Current.DISARMED : Target.DISARM);
+        if (typeof value !== 'string' || !Object.hasOwn(map, value)) {
+            const { HapStatusError, HAPStatus } = this.platform.api.hap;
+            throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+        }
+        return map[value];
     }
     mapHomeKitTargetToTuya(value) {
         const Target = this.Characteristic.SecuritySystemTargetState;
@@ -82,39 +86,39 @@ class SecuritySystemAccessory extends BaseAccessory_1.default {
                 return 'arm';
         }
     }
-    isAlarmTriggered() {
-        const masterStateSchema = this.getSchema(...SCHEMA_CODE.MASTER_STATE);
-        if (masterStateSchema && this.getStatus(masterStateSchema.code)?.value === 'alarm') {
-            return true;
-        }
-        const sosStateSchema = this.getSchema(...SCHEMA_CODE.SOS_STATE);
-        if (sosStateSchema && this.getStatus(sosStateSchema.code)?.value) {
-            return true;
-        }
-        const masterModeSchema = this.getSchema(...SCHEMA_CODE.MASTER_MODE);
-        if (masterModeSchema && this.getStatus(masterModeSchema.code)?.value === 'sos') {
-            return true;
-        }
-        return false;
+    readPanelValue(codes) {
+        const schema = this.getSchema(...codes);
+        if (!schema || schema.mode === 'wo') return undefined;
+        return this.getStatus(schema.code)?.value;
     }
-    configureCurrentState(service) {
-        const masterModeSchema = this.getSchema(...SCHEMA_CODE.MASTER_MODE);
-        service.getCharacteristic(this.Characteristic.SecuritySystemCurrentState)
-            .onGet(() => {
-            this.checkOnlineStatus();
-            if (this.isAlarmTriggered()) {
+    readPanelState(current) {
+        const { HapStatusError, HAPStatus } = this.platform.api.hap;
+        if (this.device?.online !== true) {
+            throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+        }
+        const mode = this.readPanelValue(SCHEMA_CODE.MASTER_MODE);
+        if (current && mode !== 'sos') {
+            // These signals are optional. A confirmed alarm takes priority
+            // over a missing mode or an invalid value on another channel.
+            const state = this.readPanelValue(SCHEMA_CODE.MASTER_STATE);
+            const sos = this.readPanelValue(SCHEMA_CODE.SOS_STATE);
+            if (state === 'alarm' || sos === true) {
                 return this.Characteristic.SecuritySystemCurrentState.ALARM_TRIGGERED;
             }
-            return this.mapTuyaModeToHomeKit(this.getStatus(masterModeSchema.code)?.value, true);
-        });
+            if ((state !== undefined && state !== 'normal') || (sos !== undefined && sos !== false)) {
+                throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+            }
+        }
+        return this.mapTuyaModeToHomeKit(mode, current);
+    }
+    configureCurrentState(service) {
+        service.getCharacteristic(this.Characteristic.SecuritySystemCurrentState)
+            .onGet(() => this.readPanelState(true));
     }
     configureTargetState(service) {
         const masterModeSchema = this.getSchema(...SCHEMA_CODE.MASTER_MODE);
         service.getCharacteristic(this.Characteristic.SecuritySystemTargetState)
-            .onGet(() => {
-            this.checkOnlineStatus();
-            return this.mapTuyaModeToHomeKit(this.getStatus(masterModeSchema.code)?.value, false);
-        })
+            .onGet(() => this.readPanelState(false))
             .onSet(async (value) => {
             const night = value === this.Characteristic.SecuritySystemTargetState.NIGHT_ARM;
             const commands = [{ code: masterModeSchema.code, value: this.mapHomeKitTargetToTuya(value) }];
@@ -139,10 +143,10 @@ class SecuritySystemAccessory extends BaseAccessory_1.default {
         if (!service.testCharacteristic(AlarmType)) {
             service.addOptionalCharacteristic(AlarmType);
         }
-        service.getCharacteristic(AlarmType)
-            .onGet(() => {
-            this.checkOnlineStatus();
-            return this.isAlarmTriggered() ? AlarmType.UNKNOWN : AlarmType.NO_ALARM;
+        service.getCharacteristic(AlarmType).onGet(() => {
+            const state = this.readPanelState(true);
+            return state === this.Characteristic.SecuritySystemCurrentState.ALARM_TRIGGERED
+                ? AlarmType.UNKNOWN : AlarmType.NO_ALARM;
         });
     }
     configureTamper(service) {

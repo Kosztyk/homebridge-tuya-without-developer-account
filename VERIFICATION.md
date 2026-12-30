@@ -1,4 +1,13 @@
-# Homebridge certification request · v1.1.9
+# Homebridge certification request · v1.1.10
+
+The [review of 1.1.9](https://github.com/homebridge/plugins/issues/1290#issuecomment-8220296027) confirmed the accessory identity fix and flagged misleading sensor and alarm states.
+
+Run `npm ci` and `node --test test/safety-readings.test.js`. The tests use Homebridge's HAP implementation with simulated Tuya devices. They check both direct reads and pushed status updates for `HapStatusError` with `SERVICE_COMMUNICATION_FAILURE` (-70402), then verify recovery.
+
+- Water, methane and gas sensors accept explicit `alarm` and `normal` values. Both gas fields retain support for the alarm string `"1"`. Only [legacy gas_sensor_state](https://developer.tuya.com/en/docs/iot/s?id=K9gf48qj3ipe7) accepts the reset string `"2"`. A confirmed alarm takes priority over incomplete readings.
+- Current and target modes accept only `disarmed`, `arm`, `home` and `sos`. When the mode is missing or unsupported, an explicit `master_state=alarm` or Boolean `sos_state=true` still reports an alarm. The target stays unavailable. The alarm type follows the current state.
+
+## Changes in 1.1.9
 
 The [review of 1.1.8](https://github.com/homebridge/plugins/issues/1290#issuecomment-8218654936) confirmed the previous five fixes and identified one more issue with accessory identity.
 

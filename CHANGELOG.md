@@ -1,3 +1,9 @@
+# 1.1.10
+
+- Report **No Response** for offline water, gas and methane detectors and for missing or unrecognised readings. A confirmed alarm takes priority on a device with multiple sensors.
+- Require a recognised Tuya panel mode before reporting a current or target mode to HomeKit. An independent alarm or SOS still triggers the current alarm state even when the target mode is unavailable.
+- Add regression tests for direct HomeKit reads, background updates, recovery and legacy gas detectors. Thanks to [@bwp91](https://github.com/homebridge/plugins/issues/1290#issuecomment-8220296027) for reporting both issues.
+
 # 1.1.9
 
 - Generate new HomeKit accessory UUIDs from the Tuya device ID alone. Reuse existing bridged accessories by device ID, including those paired under older UUIDs. Keep the Homebridge accessory cache when upgrading.
